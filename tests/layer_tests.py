@@ -26,7 +26,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     TokenizerPipeline,
     UTF8ValidateStep,
 )
-from openvino_tokenizers.utils import TokenzierConversionParams
+from openvino_tokenizers.utils import TokenzierConversionParams, create_string_constant_node
 
 from tests.utils import get_hf_tokenizer
 
@@ -642,6 +642,31 @@ def test_combine_segments(input_values, expected):
     res = compiled_model(np_input_values)
     for (_, val), (_, expect_val) in zip(res.items(), expected.items()):
         assert np.all(val == np.array(expect_val, dtype=np.int32))
+
+
+@pytest.mark.parametrize("number_of_inputs", [1, 2])
+@pytest.mark.parametrize("truncation_side", ["right", "left"])
+def test_truncate_negative_max_length(number_of_inputs, truncation_side):
+    """max_length reaches Truncate with the special tokens already subtracted, so a too small value is negative."""
+    ragged_params = [op.Parameter(Type.i32, PartialShape(["?"])) for _ in range(3 * number_of_inputs)]
+    max_length_param = op.Parameter(Type.i32, PartialShape([]))
+    inputs = [
+        *(param.output(0) for param in ragged_params),
+        max_length_param.output(0),
+        *create_string_constant_node(truncation_side),
+        *create_string_constant_node("longest_first"),
+    ]
+    truncate = _get_factory().create("Truncate", inputs).outputs()
+    compiled_model = core.compile_model(Model(truncate, [*ragged_params, max_length_param], "truncate"))
+
+    ragged = [np.array(value, dtype=np.int32) for value in ([0], [3], [10, 20, 30])] * number_of_inputs
+
+    # zero tokens left for the text is valid
+    result = compiled_model([*ragged, np.array(0, dtype=np.int32)])
+    assert result[0][0] == result[1][0]
+
+    with pytest.raises(RuntimeError, match="max_length is too small"):
+        compiled_model([*ragged, np.array(-1, dtype=np.int32)])
 
 
 @pytest.mark.parametrize(
