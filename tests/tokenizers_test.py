@@ -1063,3 +1063,33 @@ def ov_hf_tokenizer_pair_with_trunc(request, use_left_padding, max_length):
 def test_pair_input(ov_hf_tokenizer_pair_with_trunc, test_string):
     result, diff = check_tokenizer_output(ov_hf_tokenizer_pair_with_trunc, test_string=test_string)
     assert result, diff
+
+
+def _check_attention_mask_output(hf_tokenizer, **conversion_params):
+    default_model = convert_tokenizer(hf_tokenizer, **conversion_params)
+    no_mask_model = convert_tokenizer(hf_tokenizer, add_attention_mask=False, **conversion_params)
+
+    default_names = [output.get_any_name() for output in default_model.outputs]
+    no_mask_names = [output.get_any_name() for output in no_mask_model.outputs]
+
+    assert "attention_mask" in default_names
+    assert "attention_mask" not in no_mask_names
+    assert no_mask_names == [name for name in default_names if name != "attention_mask"]
+
+    test_strings = ["Test string", "Another, longer test string"]
+    default_result = core.compile_model(default_model)(test_strings)
+    no_mask_result = core.compile_model(no_mask_model)(test_strings)
+    for name in no_mask_names:
+        assert np.array_equal(default_result[name], no_mask_result[name])
+
+
+def test_wordpiece_no_attention_mask(hf_wordpiece_tokenizers):
+    _check_attention_mask_output(hf_wordpiece_tokenizers)
+
+
+def test_sentencepiece_no_attention_mask(hf_sentencepiece_tokenizers, is_sentencepiece_backend):
+    _check_attention_mask_output(hf_sentencepiece_tokenizers, use_sentencepiece_backend=is_sentencepiece_backend)
+
+
+def test_tiktoken_no_attention_mask(hf_tiktoken_tokenizers):
+    _check_attention_mask_output(hf_tiktoken_tokenizers)
