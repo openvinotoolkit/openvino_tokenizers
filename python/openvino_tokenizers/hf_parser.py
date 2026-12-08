@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: Apache-2.0
 import functools
 import json
+import re
 import sys
 import tempfile
 from collections.abc import Callable
@@ -73,9 +74,16 @@ def transformers_version_at_least(requirement: str) -> bool:
 
 
 def parse_replace_normalizer(normalizer_dict: dict[str, Any]) -> list[RegexNormalizationStep]:
+    pattern = normalizer_dict["pattern"]
+    if "String" in pattern:
+        # tokenizers matches String patterns literally, but RegexNormalization compiles the
+        # pattern with PCRE2: quote the metacharacters so "a." does not match "ax".
+        search_pattern = re.escape(pattern["String"])
+    else:
+        search_pattern = pattern["Regex"]
     return [
         RegexNormalizationStep(
-            regex_search_pattern=normalizer_dict["pattern"].get("String") or normalizer_dict["pattern"]["Regex"],
+            regex_search_pattern=search_pattern,
             replace_term=normalizer_dict["content"],
         )
     ]
