@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import base64
 import logging
+import re
 import weakref
 from collections import defaultdict
 from collections.abc import Iterable
@@ -1390,6 +1391,11 @@ class RegexDecodingStep(DecodingStep):
             raise ValueError(f"Replace Decoding Op with this parameters: `{replace_dict}` does not support yet.")
 
         return cls(regex_search_pattern=pattern, replace_term=content)
+
+    @classmethod
+    def parse_metaspace_dict(cls, metaspace_dict: dict[str, Any]) -> "RegexDecodingStep":
+        replacement = metaspace_dict.get("replacement", "▁")
+        return cls(regex_search_pattern=re.escape(replacement), replace_term=" ")
 
     @classmethod
     def parse_strip_dict(cls, replace_dict: dict[str, Any]) -> "RegexDecodingStep":

@@ -418,6 +418,7 @@ class TransformersTokenizerPipelineParser:
         Callable[[dict[str, Any]], Union[DecodingStep, list[DecodingStep]]],
     ] = {
         "Replace": RegexDecodingStep.parse_replace_dict,
+        "Metaspace": RegexDecodingStep.parse_metaspace_dict,
         "Fuse": lambda decode_dict: FuseStep(),
         "Strip": RegexDecodingStep.parse_strip_dict,
         "ByteFallback": lambda decode_dict: ByteFallbackStep(),
@@ -437,18 +438,41 @@ class TransformersTokenizerPipelineParser:
         )
 
         has_decoder = self.tokenizer_json.get("decoder") is not None
-        if has_decoder and self.tokenizer_json["decoder"]["type"] == "Sequence":
-            for decoder_dict in self.tokenizer_json["decoder"]["decoders"]:
-                decoder_parser = self.decoding_map.get(decoder_dict.get("type"))
+        decoder = self.tokenizer_json.get("decoder") or {}
+        if has_decoder and decoder["type"] == "Sequence":
+            for decoder_step in decoder["decoders"]:
+                decoder_parser = self.decoding_map.get(decoder_step.get("type"))
                 if decoder_parser is None:
                     pass
-                    # raise ValueError(f"Decoder {decoder_dict} is not supported yet.")
+                    # raise ValueError(f"Decoder {decoder_step} is not supported yet.")
                 else:
-                    self.pipeline.add_steps(decoder_parser(decoder_dict))
-        elif has_decoder and self.tokenizer_json["decoder"]["type"] == "ByteLevel":
+                    self.pipeline.add_steps(decoder_parser(decoder_step))
+        elif has_decoder and decoder["type"] == "ByteLevel":
             self.pipeline.add_steps(CharsToBytesStep())
+        elif has_decoder and decoder["type"] == "Metaspace":
+            self.pipeline.add_steps(RegexDecodingStep.parse_metaspace_dict(decoder))
+            self.pipeline.add_steps(FuseStep())
         else:
             self.pipeline.add_steps(FuseStep())
+
+        metaspace_decoder = {}
+        if has_decoder and decoder["type"] == "Metaspace":
+            metaspace_decoder = decoder
+        elif has_decoder and decoder["type"] == "Sequence":
+            metaspace_decoder = next(
+                (decoder_step for decoder_step in decoder["decoders"] if decoder_step.get("type") == "Metaspace"),
+                {},
+            )
+
+        # Metaspace replaces its marker with a space and, unless prepend_scheme is "never",
+        # removes the space prepended to the first token. WordLevel, WordPiece and Unigram
+        # vocabularies are normalized above, so the common strip below already covers them.
+        if (
+            metaspace_decoder
+            and metaspace_decoder.get("prepend_scheme", "always") != "never"
+            and self.tokenizer_json["model"]["type"] not in ["WordLevel", "WordPiece", "Unigram"]
+        ):
+            self.pipeline.add_steps(RegexDecodingStep.strip_forward_space())
 
         # strip forward space because VocabDecoderStep.from_hf_json modifies vocabulary
         if self.tokenizer_json["model"]["type"] in ["WordLevel", "WordPiece", "Unigram"]:

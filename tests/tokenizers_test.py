@@ -32,7 +32,8 @@ from openvino_tokenizers._testing_data import (
 )
 from openvino_tokenizers.constants import ORIGINAL_TOKENIZER_CLASS_NAME, rt_info_to_hf_attribute_map
 from openvino_tokenizers.utils import TokenzierConversionParams, get_hf_tokenizer_attribute
-from transformers import AutoTokenizer
+from tokenizers import Tokenizer, decoders, models
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from tests.utils import AsyncTokenizerRunner, get_hf_tokenizer
 
@@ -874,6 +875,65 @@ def test_detokenizer_results_align_with_hf_on_multitoken_symbols_for_streaming()
         hf_detokenized_stream += hf_output
 
     assert detokenized_stream == hf_detokenized_stream
+
+
+def build_metaspace_decoder_tokenizer(prepend_scheme: str) -> PreTrainedTokenizerFast:
+    # BPE tokenizers such as NLLB and M2M100 use a Metaspace decoder to turn the
+    # sentencepiece marker into a space.
+    vocab = {
+        "<unk>": 0,
+        "▁": 1,
+        "H": 2,
+        "e": 3,
+        "l": 4,
+        "o": 5,
+        "w": 6,
+        "r": 7,
+        "d": 8,
+        "▁H": 9,
+        "▁He": 10,
+        "▁Hel": 11,
+        "▁Hell": 12,
+        "▁Hello": 13,
+        "▁w": 14,
+        "▁wo": 15,
+        "▁wor": 16,
+        "▁worl": 17,
+        "▁world": 18,
+        "eng_Latn": 19,
+    }
+    merges = [
+        ("▁", "H"),
+        ("▁H", "e"),
+        ("▁He", "l"),
+        ("▁Hel", "l"),
+        ("▁Hell", "o"),
+        ("▁", "w"),
+        ("▁w", "o"),
+        ("▁wo", "r"),
+        ("▁wor", "l"),
+        ("▁worl", "d"),
+    ]
+    tokenizer = Tokenizer(models.BPE(vocab, merges, unk_token="<unk>"))
+    tokenizer.decoder = decoders.Metaspace(replacement="▁", prepend_scheme=prepend_scheme)
+    return PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>")
+
+
+@pytest.mark.parametrize("prepend_scheme", ["always", "never"])
+def test_bpe_metaspace_decoder_detokenizer(prepend_scheme):
+    hf_tokenizer = build_metaspace_decoder_tokenizer(prepend_scheme)
+    _, ov_detokenizer = convert_tokenizer(hf_tokenizer, with_detokenizer=True, skip_special_tokens=False)
+    ov_detokenizer = core.compile_model(ov_detokenizer, "CPU")
+
+    vocab = hf_tokenizer.get_vocab()
+    token_ids_cases = [
+        [vocab["eng_Latn"], vocab["▁Hello"], vocab["▁world"]],
+        [vocab["▁"], vocab["▁Hello"]],
+    ]
+    for token_ids in token_ids_cases:
+        hf_output = hf_tokenizer.backend_tokenizer.decode(token_ids, skip_special_tokens=False)
+        ov_output = ov_detokenizer(np.atleast_2d(np.array(token_ids, dtype=np.int64)))["string_output"][0]
+        assert str(ov_output) == hf_output
 
 
 def check_rt_info(hf_tokenizer, *models: Model) -> None:
