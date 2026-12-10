@@ -7,11 +7,49 @@
 #    pragma warning(disable : 4275)
 #endif
 
+#include <algorithm>
+#include <cctype>
+
 #include "normalize_unicode.hpp"
 #include "utils.hpp"
 #include "precompiled_charsmap.hpp"  // generated header with precompiled charsmaps
+#include "unicode_normalization.hpp"
 
 using namespace ov;
+
+namespace {
+
+struct Decomposer {
+    explicit Decomposer(const std::string& normalization_form) {
+        spec.set_add_dummy_prefix(false);
+        spec.set_remove_extra_whitespaces(false);
+        spec.set_escape_whitespaces(false);
+        spec.set_precompiled_charsmap(get_precompiled_charsmap(normalization_form, false));
+        normalizer = std::make_shared<sentencepiece::normalizer::Normalizer>(spec);
+    }
+
+    sentencepiece::NormalizerSpec spec;
+    std::shared_ptr<sentencepiece::normalizer::Normalizer> normalizer;
+};
+
+}  // namespace
+
+bool canonical_normalize(const std::string& str, const std::string& normalization_form, std::string& result) {
+    std::string form = normalization_form;
+    std::transform(form.begin(), form.end(), form.begin(), [](unsigned char c) { return std::tolower(c); });
+    const bool compatibility = (form == "nfkc" || form == "nfkd");
+    const bool compose = (form == "nfc" || form == "nfkc");
+    if (!(compose || compatibility || form == "nfd") || !needs_canonical_ordering(str)) {
+        return false;
+    }
+
+    sentencepiece::logging::SetMinLogLevel(1);
+    static const Decomposer nfd_decomposer("nfd");
+    static const Decomposer nfkd_decomposer("nfkd");
+    const auto& decomposer = compatibility ? nfkd_decomposer : nfd_decomposer;
+    result = canonical_order_and_compose(decomposer.normalizer->Normalize(str), compose);
+    return true;
+}
 
 
 void NormalizeUnicode::validate_and_infer_types() {
@@ -55,6 +93,10 @@ bool NormalizeUnicode::evaluate(ov::TensorVector& outputs, const ov::TensorVecto
         outputs,
         inputs,
         [&](const std::string& str) {
+            std::string normalized;
+            if (canonical_normalize(str, m_normalization_form, normalized)) {
+                return m_normalizer->Normalize(normalized);
+            }
             return m_normalizer->Normalize(str);
         },
         has_skips

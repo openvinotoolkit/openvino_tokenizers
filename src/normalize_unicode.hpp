@@ -45,3 +45,7 @@ private:
     mutable std::shared_ptr<sentencepiece::NormalizerSpec> m_spec;
     mutable std::once_flag m_init_flag;
 };
+
+// The precompiled NFC/NFD/NFKC/NFKD charsmaps do not apply canonical ordering of combining marks.
+// If str needs it, writes str normalized with the given form to result and returns true.
+bool canonical_normalize(const std::string& str, const std::string& normalization_form, std::string& result);

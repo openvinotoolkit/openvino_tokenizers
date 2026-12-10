@@ -1,6 +1,7 @@
 import json
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import NamedTuple, Union
 
@@ -185,11 +186,11 @@ def test_charsmap_normalizartion(test_string, hf_charsmap_sentencepiece_tokenize
 @pytest.mark.parametrize(
     "test_parameters",
     [
-        # results for sentencepiece charsmap:
-        ("NFC", 17325),  # failed examples: 2640
-        ("NFD", 17736),  # failed examples: 2229
-        ("NFKC", 17224),  # failed examples: 2741
-        ("NFKD", 17619),  # failed examples: 2346
+        # results for sentencepiece charsmap with canonical ordering and composition (NormalizationTest-18.0.0):
+        ("NFC", 19966),  # failed examples: 205
+        ("NFD", 19943),  # failed examples: 228
+        ("NFKC", 19799),  # failed examples: 372
+        ("NFKD", 19776),  # failed examples: 395
         # results for icu70:
         # ("NFC", 19875),  # failed examples: 90
         # ("NFD", 19851),  # failed examples: 114
@@ -220,6 +221,30 @@ def test_unicode_normalization_model(test_parameters, unicode_normalization_test
         f"Negative: {negative}, expected: {len(unicode_normalization_test_data) - positive_threshold}\n"
         f"No transformation: {no_transformation}, positive delta: {positive - no_transformation}"
     )
+
+
+@pytest.mark.parametrize("normalization_form", ["NFC", "NFD", "NFKC", "NFKD"])
+@pytest.mark.parametrize(
+    "test_string",
+    [
+        "\u0308\u0327",  # marks in non-canonical order
+        "e\u0308\u0327",
+        "a\u0301\u0327",
+        "\u00eb\u0327",
+        "\u1ec7",
+        "\uac00\u11a8",  # Hangul LV + T
+        "x\u0301\u0316\u0300\u0317 \u0344\u0327",
+    ],
+)
+@pytest.mark.parametrize("use_charsmap_step", [False, True])
+def test_unicode_normalization_canonical_ordering(normalization_form, test_string, use_charsmap_step):
+    if use_charsmap_step:
+        layer = CharsmapStep(normalization_form=normalization_form.lower(), remove_extra_whitespaces=False)
+    else:
+        layer = NormalizeUnicode(normalization_form)
+    compiled_model = create_normalization_model(layer)
+    res_ov = compiled_model([test_string])[0][0]
+    assert res_ov == unicodedata.normalize(normalization_form, test_string)
 
 
 @pytest.mark.parametrize(
