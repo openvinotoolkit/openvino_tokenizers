@@ -1,5 +1,7 @@
 #include "unigram_tokenizer.hpp"
 
+#include "openvino/op/util/precision_sensitive_attribute.hpp"
+
 
 using namespace ov;
 
@@ -11,6 +13,7 @@ void UnigramTokenizer::validate_and_infer_types() {
     check_ragged_string_input(this, 0);
     // vocab
     check_string_input(this, 5);
+    ov::mark_as_precision_sensitive(input(8));
     set_ragged_output(this, 0, get_input_partial_shape(0), element::i32);
 }
 
