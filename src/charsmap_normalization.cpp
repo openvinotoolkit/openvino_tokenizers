@@ -3,6 +3,7 @@
 //
 
 #include "charsmap_normalization.hpp"
+#include "normalize_unicode.hpp"
 #include "utils.hpp"
 #include "precompiled_charsmap.hpp"  // generated header with precompiled charsmaps
 #include "absl/strings/str_format.h"
@@ -62,6 +63,10 @@ bool CharsMapNormalization::evaluate(ov::TensorVector& outputs, const ov::Tensor
         outputs,
         inputs,
         [&](const std::string& str) {
+            std::string normalized;
+            if (canonical_normalize(str, m_normalization_form, normalized)) {
+                return m_normalizer->Normalize(normalized);
+            }
             return m_normalizer->Normalize(str);
         },
         has_skips
