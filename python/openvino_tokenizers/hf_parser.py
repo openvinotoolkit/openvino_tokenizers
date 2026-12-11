@@ -512,6 +512,8 @@ def convert_fast_tokenizer(
     ov_tokenizer_output_names = [TOKEN_IDS_INPUT_NAME, ATTENTION_MASK_INPUT_NAME]
     if len(output_names) == 3 and len(ov_tokenizer.outputs) == 3:
         ov_tokenizer_output_names.insert(1, TOKEN_TYPE_IDS_INPUT_NAME)
+    if not params.add_attention_mask:
+        ov_tokenizer_output_names.remove(ATTENTION_MASK_INPUT_NAME)
 
     filtered_outputs = []
     for i, output_name in enumerate(ov_tokenizer_output_names):
@@ -1136,7 +1138,20 @@ def convert_tiktoken_model_tokenizer(
     if params.clean_up_tokenization_spaces:
         pipeline.add_steps(RegexDecodingStep.clean_up_tokenization_spaces())
 
-    if not params.with_detokenizer:
-        return pipeline.get_tokenizer_ov_subgraph()
+    tokenizer_model = pipeline.get_tokenizer_ov_subgraph()
+    if not params.add_attention_mask:
+        tokenizer_model = _remove_attention_mask_output(tokenizer_model)
 
-    return pipeline.get_tokenizer_ov_subgraph(), pipeline.get_detokenizer_ov_subgraph()
+    if not params.with_detokenizer:
+        return tokenizer_model
+
+    return tokenizer_model, pipeline.get_detokenizer_ov_subgraph()
+
+
+def _remove_attention_mask_output(tokenizer_model: Model) -> Model:
+    outputs = [output for output in tokenizer_model.outputs if ATTENTION_MASK_INPUT_NAME not in output.names]
+    new_model = Model(outputs, tokenizer_model.get_parameters(), tokenizer_model.get_friendly_name())
+    new_model.add_sinks(tokenizer_model.get_sinks())
+    for key, value in tokenizer_model.get_rt_info().items():
+        new_model.set_rt_info(value, key)
+    return new_model
