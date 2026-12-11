@@ -1063,3 +1063,20 @@ def ov_hf_tokenizer_pair_with_trunc(request, use_left_padding, max_length):
 def test_pair_input(ov_hf_tokenizer_pair_with_trunc, test_string):
     result, diff = check_tokenizer_output(ov_hf_tokenizer_pair_with_trunc, test_string=test_string)
     assert result, diff
+
+
+@pytest.mark.parametrize("lowercase", [True, False])
+@pytest.mark.parametrize("strip_accents", [None, True, False])
+def test_bert_normalizer_strip_accents(lowercase, strip_accents):
+    from tokenizers import Tokenizer, models, normalizers, pre_tokenizers
+    from transformers import PreTrainedTokenizerFast
+
+    vocab = {"[UNK]": 0, "cafe": 1, "café": 2, "Café": 3, "CAFÉ": 4}
+    tokenizer = Tokenizer(models.WordPiece(vocab, unk_token="[UNK]"))
+    tokenizer.normalizer = normalizers.BertNormalizer(lowercase=lowercase, strip_accents=strip_accents)
+    tokenizer.pre_tokenizer = pre_tokenizers.BertPreTokenizer()
+    hf_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]")
+    ov_tokenizer = Core().compile_model(convert_tokenizer(hf_tokenizer), "CPU")
+
+    for text in ["cafe", "café", "Café", "CAFÉ"]:
+        assert ov_tokenizer([text])["input_ids"][0].tolist() == hf_tokenizer(text)["input_ids"], text
