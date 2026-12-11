@@ -19,6 +19,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     NormalizationStep,
     NormalizeUnicode,
     PreTokenizatinStep,
+    RegexDecodingStep,
     RegexNormalizationStep,
     RegexSplitStep,
     SpecialToken,
@@ -286,6 +287,23 @@ def test_casefold_normalization(test_string, expected, is_uft8):
 )
 def test_regex_normalization(test_string, expected, layer):
     compiled_model = create_normalization_model(layer)
+    res_ov = compiled_model([test_string])[0]
+    assert res_ov[0] == expected
+
+
+@pytest.mark.parametrize(
+    "test_string, expected",
+    [
+        ("hello . how are you ? fine ! a , b", "hello. how are you? fine! a, b"),
+        ("i 'm sure it 's done , they 've gone , we 're here", "i'm sure it's done, they've gone, we're here"),
+        ("do n't stop", "don't stop"),
+        ("a \\ b", "a \\ b"),
+        ('print("a \\n b")', 'print("a \\n b")'),
+        ("let $x \\in A$ .", "let $x \\in A$."),
+    ],
+)
+def test_clean_up_tokenization_spaces(test_string, expected):
+    compiled_model = create_normalization_model(RegexDecodingStep.clean_up_tokenization_spaces())
     res_ov = compiled_model([test_string])[0]
     assert res_ov[0] == expected
 
