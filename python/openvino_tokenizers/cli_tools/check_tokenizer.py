@@ -9,12 +9,13 @@ Usage:
     check_tokenizer <hf_repo_id> [options]
 
 Steps performed:
-  [1] Load the HF tokenizer
-  [2] Convert it to OpenVINO (tokenizer + detokenizer)
-  [3] Run the full test-string suite and compare outputs
-  [4] Run openvino_genai.Tokenizer encode/decode checks (only if openvino_genai is installed)
-  [5] Run openvino_genai.Tokenizer padding + pair-input checks (only if openvino_genai is installed)
-      — reported as errors for tokenizers-backend tokenizers, warnings otherwise
+[1] Load the HF tokenizer
+[2] Convert it to OpenVINO (tokenizer + detokenizer)
+[3] Run the full test-string suite and compare outputs
+[4] Run openvino_genai.Tokenizer encode/decode checks (only if openvino_genai is installed)
+[5] Compare HuggingFace and openvino_genai chat-template output and tokenization for the same histories
+[6] Run openvino_genai.Tokenizer padding + pair-input checks (only if openvino_genai is installed)
+    — reported as errors for tokenizers-backend tokenizers, warnings otherwise
 
 On success each step prints a single ✓ line.
 On failure the step prints ✗ plus the relevant context (exception, failing
@@ -29,66 +30,13 @@ from typing import Optional
 
 import numpy as np
 
+from openvino_tokenizers._testing_data import ALL_TEST_STRINGS, CHAT_HISTORIES
 from openvino_tokenizers.cli_tools.convert_tokenizer import check_positive_int
+
 
 # ── test strings ─────────────────────────────────────────────────────────────
 
-ENG_STRINGS = [
-    "Eng... test, string?!",
-    "Multiline\nstring!\nWow!",
-    "A lot\t w!",
-    "A lot\t\tof whitespaces!",
-    "\n\n\n\t\t   A    lot\t\tof\twhitespaces\n!\n\n\n\t\n\n",
-    "Eng, but with d1gits: 123; 0987654321, stop.0987654321 - eng, but with d1gits: 123",
-    "USER: <image>\nWhat is in the image? ASSISTANT:",
-    "What is OpenVINO?",
-    (
-        "If I have 100 million dollars, what kinds of projects should I invest to maximize "
-        "my benefits in background of a growing number of artificial intelligence technologies?"
-    ),
-    (
-        "Write an epic travel diary where an engineer, a poet, and a chef cross seven cities in seven nights, "
-        "and in each city they must solve one unusual challenge: rebuild a clocktower using only recycled brass, "
-        "compose a lullaby for a sleepless market, design a dinner menu for astronauts who miss home, map hidden "
-        "canals beneath an old library, negotiate peace between rival street orchestras, restore a broken weather "
-        "vane that predicts memories instead of storms, and finally present a public workshop explaining every "
-        "decision, every tradeoff, every failed attempt, and every lesson learned, while also listing materials, "
-        "budgets, timelines, contingency plans, and a final reflection on teamwork, creativity, responsibility, "
-        "and how small practical choices can change the future of an entire neighborhood."
-    ),
-]
-MULTILINGUAL_STRINGS = [
-    "Тестовая строка!",
-    "Testzeichenfolge?",
-    "Tester, la chaîne...",
-    "測試字符串",
-    "سلسلة الاختبار",
-    "מחרוזת בדיקה",
-    "Сынақ жолы á",
-    "رشته تست",
-    "介绍下清华大学",
-]
-EMOJI_STRINGS = [
-    "😀",
-    "😁😁",
-    "🤣🤣🤣😁😁😁😁",
-    "🫠",
-    "🤷‍♂️",
-    "🤦🏼‍♂️",
-]
-MISC_STRINGS = [
-    "",
-    b"\x06".decode(),
-    " ",
-    " " * 10,
-    " " * 256,
-    "\n",
-    " \t\n",
-]
-
-ALL_TEST_STRINGS = ENG_STRINGS + MULTILINGUAL_STRINGS + EMOJI_STRINGS + MISC_STRINGS
-
-# Subset used for batch-padding and pair-input checks in step 5
+# Subset used for batch-padding and pair-input checks in step 6
 PADDING_BATCH = [
     "What is OpenVINO?",
     "Multiline\nstring!\nWow!",
@@ -135,8 +83,10 @@ def _truncate(s: str, max_len: int = 80) -> str:
 def _array_summary(arr) -> str:
     flat = arr.reshape(-1).tolist()
     if len(flat) <= 12:
-        return str(flat)
-    return str(flat[:6]) + " ... " + str(flat[-3:])
+        values = str(flat)
+    else:
+        values = str(flat[:6]) + " ... " + str(flat[-3:])
+    return f"shape={arr.shape}, values={values}"
 
 
 def _compare_outputs(hf_out: dict, ov_out, skip_missing: bool = False) -> list[str]:
@@ -189,16 +139,26 @@ def step_load_tokenizer(repo_id: str, use_fast: bool, trust_remote_code: bool, s
     return tokenizer
 
 
-def step_convert(hf_tokenizer, with_detokenizer: bool, use_sentencepiece_backend: bool, max_length: int):
+def step_convert(
+    hf_tokenizer,
+    with_detokenizer: bool,
+    use_sentencepiece_backend: bool,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
+):
     """Step 2 – convert to OpenVINO."""
     from openvino import Core
+
     from openvino_tokenizers import convert_tokenizer
 
     result = convert_tokenizer(
         hf_tokenizer,
         with_detokenizer=with_detokenizer,
         use_sentencepiece_backend=use_sentencepiece_backend,
+        use_max_padding=use_max_padding,
         max_length=max_length,
+        truncation=truncation,
     )
 
     core = Core()
@@ -221,7 +181,9 @@ def step_test_tokenizer(
     add_special_tokens: bool,
     skip_special_tokens: bool,
     skip_missing_outputs: bool,
-    max_length: int,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
 ) -> int:
     """
     Step 3 – run the test suite.
@@ -237,7 +199,8 @@ def step_test_tokenizer(
         hf_out = hf_tokenizer(
             input_list,
             return_tensors="np",
-            truncation=True,
+            padding="max_length" if use_max_padding else "longest",
+            truncation=truncation,
             max_length=max_length,
             add_special_tokens=add_special_tokens,
         )
@@ -302,7 +265,14 @@ def _has_openvino_genai() -> bool:
         return False
 
 
-def step_test_genai(hf_tokenizer, saved_dir: str, skip_missing_outputs: bool, max_length: int) -> int:
+def step_test_genai(
+    hf_tokenizer,
+    saved_dir: str,
+    skip_missing_outputs: bool,
+    use_max_padding: bool,
+    max_length: Optional[int],
+    truncation: bool,
+) -> int:
     """
     Step 4 – load openvino_genai.Tokenizer from *saved_dir* and verify that
     encode / decode results match HuggingFace on the standard test strings.
@@ -316,6 +286,12 @@ def step_test_genai(hf_tokenizer, saved_dir: str, skip_missing_outputs: bool, ma
 
     genai_tok = GenAITokenizer(saved_dir)
     failures: list[tuple[str, list[str]]] = []
+    ov_params = {
+        "pad_to_max_length": use_max_padding,
+        "truncation": truncation,
+    }
+    if max_length is not None:
+        ov_params["max_length"] = max_length
 
     for test_str in ALL_TEST_STRINGS:
         issues: list[str] = []
@@ -323,9 +299,17 @@ def step_test_genai(hf_tokenizer, saved_dir: str, skip_missing_outputs: bool, ma
         # ── encode with / without special tokens (test_encode + test_special_tokens) ──
         for add_spec in (True, False):
             hf_ids = hf_tokenizer(
-                [test_str], return_tensors="np", add_special_tokens=add_spec, truncation=True, max_length=max_length
+                [test_str],
+                return_tensors="np",
+                add_special_tokens=add_spec,
+                padding="max_length" if use_max_padding else "longest",
+                truncation=truncation,
+                max_length=max_length,
             )["input_ids"][0]
-            genai_ids = genai_tok.encode(test_str, add_special_tokens=add_spec).input_ids.data[0]
+            genai_ids = genai_tok.encode(
+                test_str,
+                **(ov_params | {"add_special_tokens": add_spec}),
+            ).input_ids.data[0]
             if not np.array_equal(hf_ids, genai_ids):
                 issues.append(
                     f"encode mismatch (add_special_tokens={add_spec}):\n"
@@ -335,7 +319,12 @@ def step_test_genai(hf_tokenizer, saved_dir: str, skip_missing_outputs: bool, ma
 
         # ── decode with skip / keep special tokens (test_decode + test_special_tokens) ──
         hf_with_special = hf_tokenizer(
-            [test_str], return_tensors="np", add_special_tokens=True, truncation=True, max_length=max_length
+            [test_str],
+            return_tensors="np",
+            add_special_tokens=True,
+            padding="max_length" if use_max_padding else "longest",
+            truncation=truncation,
+            max_length=max_length,
         )["input_ids"]
         for skip_spec in (True, False):
             hf_decoded = hf_tokenizer.decode(hf_with_special[0], skip_special_tokens=skip_spec)
@@ -366,9 +355,97 @@ def step_test_genai(hf_tokenizer, saved_dir: str, skip_missing_outputs: bool, ma
     return len(failures)
 
 
-def step_test_genai_advanced(hf_tokenizer, saved_dir: str, strict: bool = False) -> int:
+def step_test_genai_chat_history(hf_tokenizer, saved_dir: str) -> int:
     """
-    Step 5 – check batch padding and pair-input behaviour via
+    Step 5 – apply the HF and GenAI chat templates to the same multi-turn
+    history and compare the rendered prompts and their token IDs.
+
+    Returns the number of mismatches (0 = all good or no chat template).
+    """
+    from openvino_genai import ChatHistory
+    from openvino_genai import Tokenizer as GenAITokenizer
+
+    if hf_tokenizer.chat_template is None:
+        _ok("Skipped (tokenizer has no chat template)")
+        return 0
+
+    genai_tok = GenAITokenizer(saved_dir)
+    failures: list[tuple[int, bool, str]] = []
+
+    for history_index, messages in enumerate(CHAT_HISTORIES):
+        chat_history = ChatHistory(messages)
+        for add_generation_prompt in (False, True):
+            try:
+                hf_prompt = hf_tokenizer.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=add_generation_prompt,
+                )
+                genai_prompt = genai_tok.apply_chat_template(
+                    chat_history,
+                    add_generation_prompt=add_generation_prompt,
+                )
+                if hf_prompt != genai_prompt:
+                    failures.append((
+                        history_index,
+                        add_generation_prompt,
+                        f"chat template mismatch:\n"
+                        f"    HF:    {hf_prompt!r}\n"
+                        f"    GenAI: {genai_prompt!r}",
+                    ))
+
+                hf_ids = hf_tokenizer(
+                    hf_prompt,
+                    add_special_tokens=False,
+                    return_tensors="np",
+                )["input_ids"][0]
+                genai_ids = genai_tok.encode(
+                    genai_prompt,
+                    add_special_tokens=False,
+                ).input_ids.data[0]
+                if not np.array_equal(hf_ids, genai_ids):
+                    failures.append((
+                        history_index,
+                        add_generation_prompt,
+                        f"chat tokenization mismatch:\n"
+                        f"    HF:    {_array_summary(hf_ids)}\n"
+                        f"    GenAI: {_array_summary(genai_ids)}",
+                    ))
+            except Exception as exc:
+                failures.append((
+                    history_index,
+                    add_generation_prompt,
+                    f"raised {type(exc).__name__}: {exc}",
+                ))
+
+    if not failures:
+        _ok(
+            f"All {len(CHAT_HISTORIES)} chat histories matched with and without generation prompt"
+        )
+    else:
+        _fail(f"{len(failures)} chat history check(s) failed")
+        for history_index, add_generation_prompt, detail in failures:
+            print(
+                f"\n  {YELLOW}Case:{RESET} history={history_index}, "
+                f"add_generation_prompt={add_generation_prompt}",
+                file=sys.stderr,
+            )
+            indented = textwrap.indent(detail, "    ")
+            print(f"{RED}{indented}{RESET}", file=sys.stderr)
+
+    return len(failures)
+
+
+def step_test_genai_advanced(
+    hf_tokenizer,
+    saved_dir: str,
+    strict: bool = False,
+    use_max_padding: bool = False,
+    truncation: bool = False,
+    max_length: Optional[int] = None,
+) -> int:
+    """
+    Step 6 – check batch padding and pair-input behaviour via
     openvino_genai.Tokenizer.
 
     When *strict* is False (default) issues are reported as warnings (⚠) and
@@ -395,17 +472,27 @@ def step_test_genai_advanced(hf_tokenizer, saved_dir: str, strict: bool = False)
         ("batch/padding_side=right",     True,     None,   None,       "right"),
     ]
     for label, add_spec, max_len, pad_to_max, pad_side in padding_cases:
-        hf_params: dict = dict(
-            return_tensors="np",
-            add_special_tokens=add_spec,
-            padding="max_length" if pad_to_max else "longest",
-            truncation=max_len is not None,
+        hf_params: dict = {
+            "return_tensors": "np",
+            "add_special_tokens": add_spec,
+            "padding": "max_length" if pad_to_max or use_max_padding else "longest",
+            "truncation": max_len is not None or truncation,
+        }
+        effective_truncation = max_len is not None or truncation
+        effective_max_length = (
+            max_len if max_len is not None else max_length if truncation or use_max_padding else None
         )
-        ov_params: dict = dict(add_special_tokens=add_spec)
+        ov_params = {
+            "add_special_tokens": add_spec,
+            "pad_to_max_length": bool(pad_to_max or use_max_padding),
+            "truncation": effective_truncation,
+        }
+        if effective_max_length is not None:
+            ov_params["max_length"] = effective_max_length
         if max_len is not None:
             hf_params["max_length"] = max_len
-            ov_params["max_length"] = max_len
-            ov_params["pad_to_max_length"] = True
+        elif (truncation or use_max_padding) and max_length is not None:
+            hf_params["max_length"] = max_length
         if pad_side is not None:
             hf_params["padding_side"] = pad_side
             ov_params["padding_side"] = pad_side
@@ -427,12 +514,28 @@ def step_test_genai_advanced(hf_tokenizer, saved_dir: str, strict: bool = False)
     # load-time property, no extra conversion required.
     try:
         genai_pair_tok = GenAITokenizer(saved_dir, {"add_second_input": True})
+        pair_ov_params = {
+            "add_special_tokens": True,
+            "pad_to_max_length": use_max_padding,
+            "truncation": truncation,
+        }
+        if max_length is not None:
+            pair_ov_params["max_length"] = max_length
 
         for first, second in PAIR_INPUTS:
             label = f"pair/{first[:30]!r}"
             try:
-                pair_hf = hf_tokenizer([[first, second]], return_tensors="np")["input_ids"]
-                pair_genai = genai_pair_tok.encode([[first, second]]).input_ids.data
+                pair_hf = hf_tokenizer(
+                    [[first, second]],
+                    return_tensors="np",
+                    padding="max_length" if use_max_padding else "longest",
+                    truncation=truncation,
+                    max_length=max_length,
+                )["input_ids"]
+                pair_genai = genai_pair_tok.encode(
+                    [[first, second]],
+                    **pair_ov_params,
+                ).input_ids.data
                 if not np.array_equal(pair_hf, pair_genai):
                     warnings_list.append((
                         label,
@@ -472,7 +575,7 @@ def _configure_parser(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("repo_id", help="HuggingFace model id or local path to a tokenizer directory.")
     parser.add_argument(
         "--subfolder",
-        default=None,
+        default="",
         help="Tokenizer subfolder inside a HuggingFace repo or local model directory.",
     )
     parser.add_argument(
@@ -525,7 +628,7 @@ def _configure_parser(parser: argparse.ArgumentParser) -> None:
         default=False,
         help="Ignore HF outputs that are absent in the OV result (e.g. token_type_ids).",
     )
-    
+
     parser.add_argument(
         "--max-length",
         "--max_length",
@@ -533,11 +636,27 @@ def _configure_parser(parser: argparse.ArgumentParser) -> None:
         default=None,
         help="Set max_length for tokenizer conversion and HF truncation checks (default: None).",
     )
+    parser.add_argument(
+        "--truncation",
+        action="store_true",
+        default=False,
+        help="Enable truncation during conversion and HuggingFace reference checks (default: False).",
+    )
+    parser.add_argument(
+        "--use-max-padding",
+        "--use_max_padding",
+        action="store_true",
+        default=False,
+        help=(
+            "Pad tokenizer outputs to max_length, or tokenizer.model_max_length when max_length is not set, "
+            "during conversion and HuggingFace reference checks."
+        ),
+    )
 
 
 def run(args) -> None:
     has_genai = _has_openvino_genai()
-    total_steps = 5 if has_genai else 3
+    total_steps = 6 if has_genai else 3
     exit_code = 0
 
     # ── Step 1 ────────────────────────────────────────────────────────────────
@@ -562,18 +681,25 @@ def run(args) -> None:
             hf_tokenizer=hf_tokenizer,
             with_detokenizer=not args.no_detokenizer,
             use_sentencepiece_backend=args.use_sentencepiece_backend,
+            use_max_padding=args.use_max_padding,
             max_length=args.max_length,
+            truncation=args.truncation,
         )
         if has_genai:
             import tempfile
+
             from openvino import save_model
+
             from openvino_tokenizers import convert_tokenizer
+
             saved_dir = tempfile.mkdtemp(prefix="check_tokenizer_")
             ov_tok_model, ov_detok_model = convert_tokenizer(
                 hf_tokenizer,
                 with_detokenizer=True,
                 use_sentencepiece_backend=args.use_sentencepiece_backend,
+                use_max_padding=args.use_max_padding,
                 max_length=args.max_length,
+                truncation=args.truncation,
             )
             save_model(ov_tok_model, f"{saved_dir}/openvino_tokenizer.xml")
             save_model(ov_detok_model, f"{saved_dir}/openvino_detokenizer.xml")
@@ -593,7 +719,9 @@ def run(args) -> None:
             add_special_tokens=not args.no_special_tokens,
             skip_special_tokens=args.skip_special_tokens,  # True by default
             skip_missing_outputs=args.skip_missing_outputs,
+            use_max_padding=args.use_max_padding,
             max_length=args.max_length,
+            truncation=args.truncation,
         )
         if n_failures:
             exit_code = 1
@@ -610,7 +738,9 @@ def run(args) -> None:
                 hf_tokenizer=hf_tokenizer,
                 saved_dir=saved_dir,
                 skip_missing_outputs=args.skip_missing_outputs,
+                use_max_padding=args.use_max_padding,
                 max_length=args.max_length,
+                truncation=args.truncation,
             )
             if n_genai_failures:
                 exit_code = 1
@@ -619,16 +749,34 @@ def run(args) -> None:
             traceback.print_exc(file=sys.stderr)
             exit_code = 1
 
-    # ── Step 5 (optional, warnings or errors depending on backend) ────────
+    # ── Step 5 (optional) ────────────────────────────────────────────────────
+    if has_genai and saved_dir is not None:
+        _step(5, total_steps, "Testing HF vs OpenVINO GenAI chat history + tokenization")
+        try:
+            n_chat_failures = step_test_genai_chat_history(
+                hf_tokenizer=hf_tokenizer,
+                saved_dir=saved_dir,
+            )
+            if n_chat_failures:
+                exit_code = 1
+        except Exception:
+            _fail("GenAI chat history testing raised an unexpected exception:")
+            traceback.print_exc(file=sys.stderr)
+            exit_code = 1
+
+    # ── Step 6 (optional, warnings or errors depending on backend) ────────────
     if has_genai and saved_dir is not None:
         strict_advanced = _is_tokenizers_backend(hf_tokenizer)
         label = "errors" if strict_advanced else "warnings only"
-        _step(5, total_steps, f"Testing openvino_genai.Tokenizer padding + pair inputs ({label})")
+        _step(6, total_steps, f"Testing openvino_genai.Tokenizer padding + pair inputs ({label})")
         try:
             n_advanced = step_test_genai_advanced(
                 hf_tokenizer=hf_tokenizer,
                 saved_dir=saved_dir,
                 strict=strict_advanced,
+                use_max_padding=args.use_max_padding,
+                truncation=args.truncation,
+                max_length=args.max_length,
             )
             if strict_advanced and n_advanced:
                 exit_code = 1
@@ -640,7 +788,7 @@ def run(args) -> None:
                 _warn("Advanced GenAI testing raised an unexpected exception:")
             traceback.print_exc(file=sys.stderr)
     elif not has_genai:
-        print("\n  (skipping steps 4-5 — openvino_genai not installed)")
+        print("\n  (skipping steps 4-6 — openvino_genai not installed)")
 
     if saved_dir is not None:
         import shutil

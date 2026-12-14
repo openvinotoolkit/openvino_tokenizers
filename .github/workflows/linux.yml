@@ -55,7 +55,7 @@ jobs:
         revision: latest_available_commit
 
     - name: Clone docker tag from OpenVINO repo
-      uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         repository: 'openvinotoolkit/openvino'
         path: 'openvino'
@@ -100,8 +100,15 @@ jobs:
       MANIFEST_PATH: ${{ github.workspace }}/manifest.yml
 
     steps:
+      - name: Normalize sccache Azure connection string
+        run: |
+          # OpenDAL 0.58.1 used by sccache 0.18.0 no longer trims BlobEndpoint trailing slashes, producing invalid Azure URLs.
+          SCCACHE_AZURE_CONNECTION_STRING="$(sed -E 's#(^|;)(BlobEndpoint=[^;]*[^/;])/+(;|$)#\1\2\3#g' <<< "$SCCACHE_AZURE_CONNECTION_STRING")"
+          echo "::add-mask::${SCCACHE_AZURE_CONNECTION_STRING}"
+          echo "SCCACHE_AZURE_CONNECTION_STRING=${SCCACHE_AZURE_CONNECTION_STRING}" >> "$GITHUB_ENV"
+
       - name: Clone Openvino tokenizers
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.OPENVINO_TOKENIZERS_REPO }}
           
@@ -135,9 +142,7 @@ jobs:
                 -B ${{ env.BUILD_DIR }}
 
       - name: Cmake build - tokenizers
-        run: cmake --build ${{ env.BUILD_DIR }} --parallel --config ${{ matrix.build_type }} --verbose
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: '4'
+        run: CMAKE_BUILD_PARALLEL_LEVEL=$(nproc) cmake --build ${{ env.BUILD_DIR }} --config ${{ matrix.build_type }} --verbose
 
       - name: Cmake install - tokenizers
         run: |
@@ -212,8 +217,15 @@ jobs:
       BUILD_DIR: ${{ github.workspace }}/openvino_tokenizers/build
 
     steps:
+      - name: Normalize sccache Azure connection string
+        run: |
+          # OpenDAL 0.58.1 used by sccache 0.18.0 no longer trims BlobEndpoint trailing slashes, producing invalid Azure URLs.
+          SCCACHE_AZURE_CONNECTION_STRING="$(sed -E 's#(^|;)(BlobEndpoint=[^;]*[^/;])/+(;|$)#\1\2\3#g' <<< "$SCCACHE_AZURE_CONNECTION_STRING")"
+          echo "::add-mask::${SCCACHE_AZURE_CONNECTION_STRING}"
+          echo "SCCACHE_AZURE_CONNECTION_STRING=${SCCACHE_AZURE_CONNECTION_STRING}" >> "$GITHUB_ENV"
+
       - name: Clone Openvino tokenizers
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: ${{ env.OPENVINO_TOKENIZERS_REPO }}
           
@@ -240,9 +252,12 @@ jobs:
 
       - name: Build tokenizers wheel
         run: |
+          parallel_jobs=$(nproc)
+          build_args_override="override=cmake.build_args={\"=\"=[\"--parallel\",\"${parallel_jobs}\",\"--target\",\"openvino_tokenizers\"]}"
           python -m pip wheel -v --no-deps --wheel-dir ${BUILD_DIR} \
               --config-settings='override=wheel.build_tag="${{ github.run_number }}"' \
               --config-settings=override=cross.arch="manylinux_2_31_x86_64" \
+              --config-settings="$build_args_override" \
               ${{ needs.openvino_download.outputs.ov_wheel_source }} \
               ${OPENVINO_TOKENIZERS_REPO}
         working-directory: ${{ env.INSTALL_DIR }}
@@ -300,10 +315,10 @@ jobs:
 
     steps:
       - name: Clone Openvino tokenizers sources and tests
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: 'pip'
@@ -322,7 +337,7 @@ jobs:
           merge-multiple: true
           
       - name: Configure uv
-        uses: astral-sh/setup-uv@f98e06938123ccabd21905ea5d0069192241f9f1 # v8.3.1
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -341,7 +356,7 @@ jobs:
           package_name: 'openvino_tokenizers'
 
       - name: Install Test dependencies
-        run: uv sync --extra transformers --group dev --group benchmark --no-install-package openvino
+        run: uv sync --no-sources-package openvino --find-links "${{ env.INSTALL_DIR }}/wheels" --extra transformers --group dev --group benchmark --no-install-package openvino
 
       - name: Install OpenVINO wheel
         run: uv pip install --no-deps ${{ steps.ov_wheel.outputs.wheel_path }}
@@ -370,13 +385,13 @@ jobs:
 
     steps:
       - name: Clone tokenizers sources
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             .github/actions
       
       - name: Clone Openvino TensorFlow tests
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: 'openvinotoolkit/openvino'
           ref: ${{ env.OV_BRANCH }}
@@ -386,7 +401,7 @@ jobs:
             tests/requirements_tensorflow
 
       - name: Setup Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: 'pip'
@@ -405,7 +420,7 @@ jobs:
           merge-multiple: true
 
       - name: Configure uv
-        uses: astral-sh/setup-uv@f98e06938123ccabd21905ea5d0069192241f9f1 # v8.3.1
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -424,7 +439,7 @@ jobs:
           package_name: 'openvino_tokenizers'
 
       - name: Install Test dependencies
-        run: uv sync --extra transformers --group dev --no-install-package openvino
+        run: uv sync --no-sources-package openvino --find-links "${{ env.INSTALL_DIR }}/wheels" --extra transformers --group dev --no-install-package openvino
 
       - name: Install OpenVINO wheel
         run: uv pip install --no-deps ${{ steps.ov_wheel.outputs.wheel_path }}
@@ -435,14 +450,32 @@ jobs:
       - name: Install Tensorflow tests dependencies
         run: uv pip install -r ${{ env.OPENVINO_REPO }}/tests/requirements_tensorflow
 
-      - name: TensorFlow 1 Layer Tests
-        run: uv run --no-sync pytest ${{ env.OPENVINO_REPO }}/tests/layer_tests/tensorflow_tests/ -n logical -m precommit  --junitxml=${{ env.OPENVINO_REPO }}/TEST-tf_fe.xml
+      - name: TensorFlow tokenizers extension tests
+        run: |
+          tf_tests=${{ env.OPENVINO_REPO }}/tests/layer_tests/tensorflow_tests
+          uv run --no-sync pytest \
+            ${tf_tests}/test_tf_AsString.py \
+            ${tf_tests}/test_tf_Equal.py::TestEqualStr \
+            ${tf_tests}/test_tf_LookupTableFind.py \
+            ${tf_tests}/test_tf_RaggedTensorToSparse.py \
+            ${tf_tests}/test_tf_RaggedTensorToTensor.py \
+            ${tf_tests}/test_tf_StaticRegexReplace.py \
+            ${tf_tests}/test_tf_StringLower.py \
+            ${tf_tests}/test_tf_StringSplitV2.py \
+            ${tf_tests}/test_tf_StringToHashBucketFast.py \
+            -n logical -m precommit \
+            --junitxml=${{ env.OPENVINO_REPO }}/TEST-tf_fe.xml
         env:
           TEST_DEVICE: CPU
           TEST_PRECISION: FP16
 
-      - name: TensorFlow 2 Layer Tests
-        run: uv run --no-sync pytest ${{ env.OPENVINO_REPO }}/tests/layer_tests/tensorflow2_keras_tests/ -n logical -m precommit --junitxml=${{ env.OPENVINO_REPO }}/TEST-tf2_fe.xml
+      - name: TensorFlow 2 tokenizers extension tests
+        run: |
+          tf2_tests=${{ env.OPENVINO_REPO }}/tests/layer_tests/tensorflow2_keras_tests
+          uv run --no-sync pytest \
+            ${tf2_tests}/test_tf2_keras_text_vectorization.py \
+            -n logical -m precommit \
+            --junitxml=${{ env.OPENVINO_REPO }}/TEST-tf2_fe.xml
         env:
           TEST_DEVICE: CPU
           TEST_PRECISION: FP16
@@ -472,10 +505,10 @@ jobs:
 
     steps:
       - name: Clone Openvino tokenizers sources and tests
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Python ${{ env.PYTHON_VERSION }}
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           cache: 'pip'
@@ -494,7 +527,7 @@ jobs:
           merge-multiple: true
 
       - name: Configure uv
-        uses: astral-sh/setup-uv@f98e06938123ccabd21905ea5d0069192241f9f1 # v8.3.1
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           enable-cache: true
 
@@ -513,7 +546,7 @@ jobs:
           package_name: 'openvino_tokenizers'
 
       - name: Install Test dependencies
-        run: uv sync --group dev --group onnx_tests --no-install-package openvino
+        run: uv sync --no-sources-package openvino --find-links "${{ env.INSTALL_DIR }}/wheels" --group dev --group onnx_tests --no-install-package openvino
 
       - name: Install OpenVINO wheel
         run: uv pip install --no-deps ${{ steps.ov_wheel.outputs.wheel_path }}
