@@ -9,7 +9,7 @@ import openvino as ov
 import pytest
 import requests
 from openvino import Model, PartialShape, Type, op
-from openvino_tokenizers import _get_factory, _get_opset_factory
+from openvino_tokenizers import _get_factory, _get_opset_factory, convert_tokenizer
 from openvino_tokenizers.constants import UTF8ReplaceMode
 from openvino_tokenizers.hf_parser import TransformersTokenizerPipelineParser
 from openvino_tokenizers.tokenizer_pipeline import (
@@ -27,6 +27,9 @@ from openvino_tokenizers.tokenizer_pipeline import (
     UTF8ValidateStep,
 )
 from openvino_tokenizers.utils import TokenzierConversionParams
+from tokenizers import Tokenizer
+from tokenizers.models import Unigram
+from transformers import PreTrainedTokenizerFast
 
 from tests.utils import get_hf_tokenizer
 
@@ -487,6 +490,16 @@ def test_unigram_model(test_string, hf_charsmap_sentencepiece_tokenizer):
         for token in hf_charsmap_sentencepiece_tokenizer.backend_tokenizer.model.tokenize(string[0])
     ]
     assert (res_ov == res_hf).all()
+
+
+def test_unigram_model_preserves_fp32_scores(tmp_path):
+    backend = Tokenizer(Unigram([("<unk>", 0.0), ("a", -1.0), ("b", -1.0), ("ab", -2.0001)], 0))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>")
+    model_path = tmp_path / "tokenizer.xml"
+    ov.save_model(convert_tokenizer(tokenizer), model_path, compress_to_fp16=False)
+
+    compiled_model = core.compile_model(model_path, "CPU", {"INFERENCE_PRECISION_HINT": "f16"})
+    np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
 
 
 ################################################
