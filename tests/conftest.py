@@ -1,6 +1,6 @@
 import json
 import os
-from importlib.metadata import version
+from importlib.metadata import PackageNotFoundError, version
 from io import StringIO
 from math import isclose
 from pathlib import Path
@@ -9,7 +9,12 @@ import pytest
 
 
 def pytest_addoption(parser):
-    parser.addoption("--update_readme", help="Update test coverage report in README.md")
+    parser.addoption(
+        "--update_readme",
+        action="store_true",
+        default=False,
+        help="Update test coverage report in README.md",
+    )
 
 
 PASS_RATES_FILE = Path(__file__).parent / "pass_rates.json"
@@ -30,35 +35,66 @@ def build_coverege_report(session: pytest.Session) -> None:
     import pandas as pd
     from pytest_harvest import get_session_results_df
 
+    # Use row.get so the report still builds if a run did not exercise every fixture type
+    # (those *_param columns are then absent from the results frame).
     def add_tokenizer_type(row):
-        if not pd.isnull(row["hf_wordpiece_tokenizers_param"]):
+        if not pd.isnull(row.get("hf_wordpiece_tokenizers_param")):
             return "WordPiece"
-        if not pd.isnull(row["hf_wordpiece_tokenizers_with_padding_sides_param"]):
+        if not pd.isnull(row.get("hf_wordpiece_tokenizers_with_padding_sides_param")):
             return "WordPiece"
-        if not pd.isnull(row["hf_bpe_tokenizers_param"]):
+        if not pd.isnull(row.get("hf_bpe_tokenizers_param")):
             return "BPE"
-        if not pd.isnull(row["hf_bpe_tokenizers_with_padding_sides_param"]):
+        if not pd.isnull(row.get("hf_bpe_tokenizers_with_padding_sides_param")):
             return "BPE"
-        if not pd.isnull(row["hf_sentencepiece_tokenizers_param"]):
-            if row["is_sentencepiece_backend_param"]:
+        if not pd.isnull(row.get("hf_sentencepiece_tokenizers_param")):
+            if row.get("is_sentencepiece_backend_param"):
                 return "SentencePiece"
-            elif row["hf_sentencepiece_tokenizers_param"] in unigram_tokenizers:
+            elif row.get("hf_sentencepiece_tokenizers_param") in unigram_tokenizers:
                 return "Unigram"
             else:
                 return "BPE"
-        if not pd.isnull(row["hf_sentencepiece_tokenizers_with_padding_sides_param"]):
-            if row["is_sentencepiece_backend_param"]:
+        if not pd.isnull(row.get("hf_sentencepiece_tokenizers_with_padding_sides_param")):
+            if row.get("is_sentencepiece_backend_param"):
                 return "SentencePiece"
-            elif row["hf_sentencepiece_tokenizers_with_padding_sides_param"] in unigram_tokenizers:
+            elif row.get("hf_sentencepiece_tokenizers_with_padding_sides_param") in unigram_tokenizers:
                 return "Unigram"
             else:
                 return "BPE"
-        if not pd.isnull(row["hf_tiktoken_tokenizers_param"]):
+        if not pd.isnull(row.get("hf_tiktoken_tokenizers_param")):
             return "Tiktoken"
-        if not pd.isnull(row["hf_tiktoken_tokenizers_with_padding_sides_param"]):
+        if not pd.isnull(row.get("hf_tiktoken_tokenizers_with_padding_sides_param")):
             return "Tiktoken"
 
     results_df = get_session_results_df(session)
+
+    # get_session_results_df can come back empty (e.g. under xdist if the harvested worker
+    # results were already cleaned up, or if no harvestable tests ran). The coverage report
+    # is only meaningful for a full-coverage run, so skip it rather than crash.
+    expected_param_columns = [
+        "hf_wordpiece_tokenizers_param",
+        "hf_wordpiece_tokenizers_with_padding_sides_param",
+        "hf_bpe_tokenizers_param",
+        "hf_bpe_tokenizers_with_padding_sides_param",
+        "hf_sentencepiece_tokenizers_param",
+        "hf_sentencepiece_tokenizers_with_padding_sides_param",
+        "hf_tiktoken_tokenizers_param",
+        "hf_tiktoken_tokenizers_with_padding_sides_param",
+    ]
+    if results_df.empty or not any(column in results_df.columns for column in expected_param_columns):
+        reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+        if reporter is not None:
+            reporter.write_line(
+                "Skipping README coverage report: no tokenizer results were harvested "
+                "(run the full tokenizers_test.py suite with --update_readme to regenerate it)."
+            )
+        return
+
+    # Some fixture-type columns may be missing for a partial run; add them as NaN so the
+    # downstream fillna chain and column selection below do not raise KeyError.
+    for column in expected_param_columns:
+        if column not in results_df.columns:
+            results_df[column] = pd.NA
+
     results_df["Tokenizer Type"] = results_df.apply(add_tokenizer_type, axis=1)
     results_df = results_df[results_df.status != "skipped"]  # filter skipped tests
     results_df.hf_wordpiece_tokenizers_param.fillna(results_df.hf_bpe_tokenizers_param, inplace=True)
@@ -99,7 +135,7 @@ def build_coverege_report(session: pytest.Session) -> None:
         "## Test Results\n\n"
         "This report is autogenerated and includes tokenizers and detokenizers tests. The `Output Matched, %` column "
         "shows the percent of test strings for which the results of OpenVINO and Huggingface Tokenizers are the same. "
-        "To update the report run `pytest --update_readme tokenizers_test.py` in `tests` directory.\n\n"
+        "To update the report run `pytest --update_readme tokenizers_test.py -n auto` in `tests` directory.\n\n"
         "### Output Match by Tokenizer Type\n\n"
     )
     is_pandas_2 = tuple(map(int, version("pandas").split("."))) >= (2, 0, 0)
@@ -131,13 +167,19 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: pytest.ExitCode) -
     """
     Tests fail if the test pass rate decreases
     """
+    from pytest_harvest import is_main_process
+
+    # Under pytest-xdist this hook runs on every worker as well as the controller. Only
+    # the controller has the aggregated terminalreporter stats and should read/write the
+    # pass-rate and status files; workers must not touch them.
+    if not is_main_process(session):
+        return
+
     if session.config.getoption("update_readme", default=False):
         build_coverege_report(session)
 
     if exitstatus != pytest.ExitCode.TESTS_FAILED:
         return
-
-    parent = os.path.commonprefix([item.nodeid for item in session.items]).strip("[]")
 
     with open(PASS_RATES_FILE) as f:
         previous_rates = json.load(f)
@@ -145,19 +187,44 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: pytest.ExitCode) -
         previous_statuses = json.load(f)
 
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
-    skipped = len(reporter.stats.get("skipped", []))
-    pass_rate = 1 - session.testsfailed / (session.testscollected - skipped)
-
-    suffix = "transformers_v4" if version("transformers").startswith("4.") else ""
-    previous = previous_rates.get(parent + suffix, 0)
     stats = reporter.stats
 
+    # The pass rate must only reflect tokenizers_test.py. A full `pytest tests` run also
+    # collects optional modules (e.g. onnx_contrib_test.py, which is skipped at collection
+    # when onnx is not installed); counting those would skew the rate and make CI diverge
+    # from a `pytest tokenizers_test.py` run.
+    def is_tokenizers_test(report):
+        return "tokenizers_test.py" in report.nodeid
+
+    # Derive the common nodeid prefix from all reports rather than session.items: under
+    # xdist the controller collects no items (session.items is empty there), but the test
+    # reports are aggregated from all workers. Using every report (not just tokenizers_test
+    # ones) mirrors the old session.items-based prefix, so a full `pytest tests` run still
+    # yields a shorter prefix and does not trigger the tokenizers-only stats.json rewrite.
+    all_reports = [report for category in ("passed", "failed", "skipped") for report in stats.get(category, [])]
+    parent = os.path.commonprefix([report.nodeid for report in all_reports]).strip("[]")
+
+    passed = [report for report in stats.get("passed", []) if is_tokenizers_test(report)]
+    failed = [report for report in stats.get("failed", []) if is_tokenizers_test(report)]
+    skipped = [report for report in stats.get("skipped", []) if is_tokenizers_test(report)]
+
+    relevant = len(passed) + len(failed)
+    if relevant == 0:
+        return
+    pass_rate = 1 - len(failed) / relevant
+
+    try:
+        suffix = "transformers_v4" if version("transformers").startswith("4.") else ""
+    except PackageNotFoundError:
+        suffix = ""
+    previous = previous_rates.get(parent + suffix, 0)
+
     new_statuses = {}
-    for stat in stats.get("passed", []):
+    for stat in passed:
         new_statuses[stat.nodeid] = "passed"
-    for stat in stats.get("skipped", []):
+    for stat in skipped:
         new_statuses[stat.nodeid] = "skipped"
-    for stat in stats.get("failed", []):
+    for stat in failed:
         new_statuses[stat.nodeid] = "failed"
 
     rewrite_statuses = parent in ("tokenizers_test.py::test_", "tests/tokenizers_test.py::test_")

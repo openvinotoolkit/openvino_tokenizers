@@ -4,7 +4,14 @@
 
 #pragma once
 
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
 #include <openvino/op/op.hpp>
+#include <mutex>
+#include <shared_mutex>
+#include "absl/container/flat_hash_map.h"
 #include "utils.hpp"
 
 #ifdef _MSC_VER
@@ -16,94 +23,117 @@
 #undef m_tokenizer
 
 using TextMerges = std::vector<std::pair<std::string, std::string>>;
-using Merges = std::map<std::pair<int32_t, int32_t>, std::pair<int32_t, int32_t>>;
-using Vocab = std::unordered_map<std::string, unsigned int>;
 
-template <typename T = int32_t>
-class TokensList {
+// Rank (position in the merge list) and resulting token id for a merge pair.
+struct MergeValue {
+    int32_t rank;
+    int32_t new_id;
+};
+
+// Open-addressing hash map from a packed (left_id, right_id) token pair to its
+// merge rank and result. The vocabulary uses absl::flat_hash_map, but in this
+// build that is only a shim over std::unordered_map (see third_party/absl),
+// i.e. a node-based chained table. The merges map is the hottest BPE structure
+// -- probed for every adjacent pair and again after every merge -- so a single
+// contiguous open-addressed array (linear probing, no per-node allocation)
+// gives a large cache-locality win over pointer-chasing buckets.
+class MergesMap {
 public:
-    struct Node {
-        T data;
-        std::weak_ptr<Node> prev;
-        std::shared_ptr<Node> next;
-        Node(const T& data) : data(data), prev(), next(nullptr) {}
-    };
-
-    size_t m_size;
-
-public:
-    size_t size() const {
-        return m_size;
+    void reserve(size_t num_entries) {
+        // Size to the next power of two with load factor < ~0.7.
+        size_t needed = static_cast<size_t>(num_entries / 0.7) + 1;
+        size_t capacity = 1;
+        while (capacity < needed) {
+            capacity <<= 1;
+        }
+        if (capacity < 8) {
+            capacity = 8;
+        }
+        m_slots.clear();
+        m_slots.resize(capacity);
+        m_mask = capacity - 1;
+        m_size = 0;
     }
 
-    std::shared_ptr<Node> head;
-    std::shared_ptr<Node> tail;
-
-    TokensList() : head(nullptr), tail(nullptr), m_size(0) {}
-
-    ~TokensList() {
-        while (head) {
-            head = head->next;
+    void insert(int32_t left, int32_t right, MergeValue value) {
+        const uint64_t key = pack(left, right);
+        size_t idx = hash(key) & m_mask;
+        while (m_slots[idx].occupied) {
+            if (m_slots[idx].key == key) {
+                m_slots[idx].value = value;
+                return;
+            }
+            idx = (idx + 1) & m_mask;
         }
-    }
-
-    void insert(const T& data) {
-        auto new_node = std::make_shared<Node>(data);
-        if (tail) {
-            tail->next = new_node;
-            new_node->prev = tail;
-        } else {
-            head = new_node;
-        }
-        tail = new_node;
+        Slot& slot = m_slots[idx];
+        slot.key = key;
+        slot.value = value;
+        slot.occupied = true;
         ++m_size;
     }
 
-    std::shared_ptr<Node> merge_neighbors(std::shared_ptr<Node> first, std::shared_ptr<Node> second, const T& new_data) {
-        // OPENVINO_ASSERT(!first || !second || first->next != second);
-        // OPENVINO_THROW("Nodes must be consecutive and non-null");
-
-        std::shared_ptr<Node> new_node = std::make_shared<Node>(new_data);
-
-        new_node->prev = first->prev;
-        new_node->next = second->next;
-
-        if (auto prev_node = first->prev.lock()) {
-            prev_node->next = new_node;
-        } else {
-            head = new_node;
+    // Returns a pointer to the merge value for (left, right), or nullptr.
+    const MergeValue* find(int32_t left, int32_t right) const {
+        if (m_slots.empty()) {
+            return nullptr;
         }
-
-        if (second->next) {
-            second->next->prev = new_node;
-        } else {
-            tail = new_node;
+        const uint64_t key = pack(left, right);
+        size_t idx = hash(key) & m_mask;
+        while (m_slots[idx].occupied) {
+            if (m_slots[idx].key == key) {
+                return &m_slots[idx].value;
+            }
+            idx = (idx + 1) & m_mask;
         }
-
-        // No need to delete first and second as shared_ptr will handle it
-        m_size -= 1;
-        return new_node;
+        return nullptr;
     }
+
+    size_t size() const { return m_size; }
+
+private:
+    struct Slot {
+        uint64_t key = 0;
+        MergeValue value{};
+        bool occupied = false;
+    };
+
+    static uint64_t pack(int32_t left, int32_t right) {
+        return (static_cast<uint64_t>(static_cast<uint32_t>(left)) << 32)
+             | static_cast<uint64_t>(static_cast<uint32_t>(right));
+    }
+
+    // Fibonacci/multiplicative hash; the packed integer key is already dense so
+    // a full string-style hash is unnecessary.
+    static size_t hash(uint64_t key) {
+        key *= 0x9E3779B97F4A7C15ULL;
+        return static_cast<size_t>(key >> 32);
+    }
+
+    std::vector<Slot> m_slots;
+    size_t m_mask = 0;
+    size_t m_size = 0;
 };
 
-// Define a custom hash function for std::pair
-struct NodePairHash {
-    std::size_t operator()(const std::pair<std::shared_ptr<TokensList<int32_t>::Node>, std::shared_ptr<TokensList<int32_t>::Node>>& pair) const {
-        auto hash1 = std::hash<std::shared_ptr<TokensList<int32_t>::Node>>{}(pair.first);
-        auto hash2 = std::hash<std::shared_ptr<TokensList<int32_t>::Node>>{}(pair.second);
-        return hash1 ^ (hash2 << 1);  // Combine the two hash values
-    }
+using Merges = MergesMap;
+using Vocab = std::unordered_map<std::string, unsigned int>;
+
+// A single symbol in the word being tokenized. The word is held as one
+// contiguous vector of Symbols forming a doubly linked list through integer
+// indices (-1 == no neighbor). Merges append a new Symbol and mark the two
+// operands dead, so indices are stable for the lifetime of a tokenize() call.
+struct BPESymbol {
+    int32_t id;     // token id
+    int32_t prev;   // index of previous live symbol, or -1
+    int32_t next;   // index of next live symbol, or -1
+    bool alive;
 };
 
-// Define a custom equality function for std::pair
-struct NodePairEqual {
-    bool operator()(const std::pair<std::shared_ptr<TokensList<int32_t>::Node>, std::shared_ptr<TokensList<int32_t>::Node>>& lhs,
-                    const std::pair<std::shared_ptr<TokensList<int32_t>::Node>, std::shared_ptr<TokensList<int32_t>::Node>>& rhs) const {
-        return lhs.first == rhs.first && lhs.second == rhs.second;
-    }
-};
+using BPEQueueEntry = std::tuple<int32_t, int32_t, int32_t, int32_t, int32_t>;
 
-using TokenNode = std::shared_ptr<TokensList<int32_t>::Node>;
+struct BPETokenizerScratch {
+    std::vector<BPESymbol> symbols;
+    std::vector<BPEQueueEntry> queue_storage;
+};
 
 class BPETokenizerImpl {
 private:
@@ -116,20 +146,22 @@ private:
     int32_t m_unk_token_id = -1;
     bool m_fuse_unk = false;
     size_t m_cache_capacity;
-    std::mutex m_mutex;
+    std::shared_mutex m_mutex;
     std::unordered_map<std::string, std::vector<int32_t>> m_cache;
 public:
-    BPETokenizerImpl(Vocab vocab, Merges merges): m_vocab(vocab), m_merges(merges) {};
+    BPETokenizerImpl(Vocab vocab, Merges merges): m_vocab(std::move(vocab)), m_merges(std::move(merges)) {};
     BPETokenizerImpl(
-        const Vocab& vocab, const TextMerges& merges, 
+        Vocab vocab, const TextMerges& merges,
         size_t cache_capacity,
-        std::string unk_token,
+        const std::string& unk_token,
         std::string suffix_indicator,
         std::string end_suffix,
         bool fuse_unk = false,
         bool byte_fallback = false
     );
     std::vector<int32_t> tokenize(std::string& text);
+    void tokenize_into(std::string_view text, std::vector<int32_t>& out);
+    void tokenize_into(std::string_view text, std::vector<int32_t>& out, BPETokenizerScratch& scratch);
 };
 
 
@@ -210,5 +242,5 @@ private:
     std::string m_end_suffix;
     bool m_byte_fallback = false;
     size_t m_cache_capacity = 20000;
-    mutable std::mutex m_mutex;
+    mutable std::once_flag m_init_flag;
 };

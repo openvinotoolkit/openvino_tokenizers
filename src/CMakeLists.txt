@@ -26,7 +26,7 @@ endif()
 
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
@@ -68,6 +68,9 @@ endif()
 #
 
 include(FetchContent)
+# GNUInstallDirs only fills CMAKE_INSTALL_BINDIR and friends if they aren't cached yet, so it must run before sentencepiece:
+# sentencepiece's mark_as_advanced() (policy CMP0102 OLD) caches them empty, which pcre2's install() rules then reject
+include(GNUInstallDirs)
 
 # This option must be defined early because it affects SentencePiece configuration
 option(REGENERATE_PRECOMPILED_CHARSMAP "Regenerate the precompiled charsmap header (requires ICU at build time)" OFF)
@@ -143,8 +146,10 @@ function(ov_tokenizers_link_sentencepiece TARGET_NAME)
     else()
       target_link_libraries(${TARGET_NAME} PRIVATE sentencepiece)
     endif()
-    target_link_libraries(${TARGET_NAME} PRIVATE absl::string_view absl::flat_hash_set)
   else()
+    # SentencePiece generates config.h in its binary directory.
+    target_include_directories(${TARGET_NAME} SYSTEM PRIVATE "${sentencepiece_BINARY_DIR}")
+
     if(SPM_PROTOBUF_PROVIDER STREQUAL "internal")
       if(SPM_ABSL_PROVIDER STREQUAL "package")
         message(FATAL_ERROR "When 'SPM_PROTOBUF_PROVIDER' is 'package', 'SPM_ABSL_PROVIDER' must have the same value")
@@ -182,8 +187,8 @@ endfunction()
 function(ov_tokenizers_link_pcre2 TARGET_NAME)
   FetchContent_Declare(
       pcre2
-      URL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.46/pcre2-10.46.zip
-      URL_HASH SHA256=d872153b2d2338f7bc7b6e9bcc2f7f0c8a529c34fe48c538fea0b3a4e062f046
+      URL https://github.com/PCRE2Project/pcre2/releases/download/pcre2-10.48/pcre2-10.48.zip
+      URL_HASH SHA256=fdd9ecbf74348e0f1906365dcd922745b6675115b20b3a8cdd0e6c83a6db2da0
   )
   FetchContent_GetProperties(pcre2)
   if(NOT pcre2_POPULATED)
@@ -192,6 +197,7 @@ function(ov_tokenizers_link_pcre2 TARGET_NAME)
     set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
     set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
     set(PCRE2_SUPPORT_JIT ON)
+    set(PCRE2_LINK_SIZE 3 CACHE STRING "PCRE2 internal link size" FORCE)
     set(PCRE2_STATIC_PIC ON)
     set(PCRE2_BUILD_TESTS OFF)
     set(PCRE2_BUILD_PCRE2GREP OFF)
@@ -247,7 +253,18 @@ if(REGENERATE_PRECOMPILED_CHARSMAP)
         target_link_libraries(${CHARSMAP_GENERATOR_NAME} PRIVATE ${sp_target})
       endif()
     endforeach()
-    target_link_libraries(${CHARSMAP_GENERATOR_NAME} PRIVATE absl::string_view absl::flat_hash_set)
+    target_link_libraries(${CHARSMAP_GENERATOR_NAME} PRIVATE
+      absl::status
+      absl::status_builder
+      absl::strings
+      absl::flags
+      absl::flags_parse
+      absl::log
+      absl::log_initialize
+      absl::check
+      absl::random_random
+      absl::time
+    )
   else()
     # Using built sentencepiece - need access to builder.h and config.h
     if(SPM_PROTOBUF_PROVIDER STREQUAL "internal")
@@ -395,13 +412,49 @@ if(ENABLE_LTO AND CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
         $<$<CONFIG:Release>:-flto>)
 endif()
 
-# On Linux, set linker options to hide symbols and avoid conflicts with OpenVINO's symbols
+# Hide symbols of statically linked third parties (sentencepiece and its bundled
+# absl / protobuf-lite) to avoid clashes with the same symbols exported by OpenVINO
 if(LINUX)
   target_link_options(${TARGET_NAME} PRIVATE "-Wl,--exclude-libs,ALL")
+elseif(APPLE)
+  # ld64 has no --exclude-libs, so unexport the conflicting namespaces explicitly
+  set(unexported_symbols_file "${CMAKE_CURRENT_BINARY_DIR}/unexported_symbols.txt")
+  file(WRITE "${unexported_symbols_file}"
+"*absl*\n"
+"*google*protobuf*\n"
+"*sentencepiece*\n"
+"*utf8_range*\n"
+"*pcre2*\n")
+  target_link_options(${TARGET_NAME} PRIVATE "-Wl,-unexported_symbols_list,${unexported_symbols_file}")
 endif()
 
 target_compile_definitions(${TARGET_NAME} PRIVATE IMPLEMENT_OPENVINO_EXTENSION_API)
 target_link_libraries(${TARGET_NAME} PRIVATE openvino::runtime openvino::threading)
+
+# Link a real Abseil only when sentencepiece is built against it as well. With
+# 'SPM_ABSL_PROVIDER=internal' the sources are compiled against sentencepiece's bundled
+# header-only absl shims, so pulling in another Abseil (e.g. the one coming from OpenVINO's
+# protobuf) would put two incompatible implementations of the same `absl` symbols into one
+# process and corrupt objects shared between them.
+if(sentencepiece_FOUND OR NOT SPM_ABSL_PROVIDER STREQUAL "internal")
+  set(ABSL_DEPENDENCIES
+    absl::flat_hash_map
+    absl::str_format
+    absl::string_view
+  )
+
+  foreach(absl_dependency IN LISTS ABSL_DEPENDENCIES)
+    if(TARGET ${absl_dependency})
+      get_target_property(absl_dependency_real ${absl_dependency} ALIASED_TARGET)
+
+      if(absl_dependency_real)
+        set(absl_dependency ${absl_dependency_real})
+      endif()
+
+      target_link_libraries(${TARGET_NAME} PRIVATE ${absl_dependency})
+    endif()
+  endforeach()
+endif()
 
 #
 # Set install RPATH
@@ -483,6 +536,11 @@ install(FILES "${openvino_tokenizers_SOURCE_DIR}/LICENSE"
               "${openvino_tokenizers_SOURCE_DIR}/README.md"
         DESTINATION "docs/openvino_tokenizers"
         COMPONENT openvino_tokenizers_docs)
+
+# Install PDBs when building with OpenVINODeveloperPackage (if ov_install_pdb is available).
+if(OpenVINODeveloperPackage_FOUND AND COMMAND ov_install_pdb)
+  ov_install_pdb(${TARGET_NAME})
+endif()
 
 #
 # Cpack configuration

@@ -3,3 +3,6 @@ __pycache__
 .py-build-cmake_cache
 .idea
 venv/
+temp/
+node_modules/
+.github/actions/find_wheel/coverage/
