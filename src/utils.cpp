@@ -256,17 +256,19 @@ void set_node_name(const std::string& node_name, const std::shared_ptr<Node>& no
 PCRE2Wrapper::PCRE2Wrapper(const absl::string_view& pattern) {
     int errorcode;
     PCRE2_SIZE erroroffset;
+    // PCRE2_ALT_EXTENDED_CLASS reads a [...] inside a character class as a nested class, as Oniguruma
+    // (HF tokenizers) does, e.g. in the bigscience/bloom split pattern
     m_compiled = pcre2_compile((PCRE2_SPTR) pattern.data(), 
-                                pattern.size(), PCRE2_UTF | PCRE2_UCP, 
+                                pattern.size(), PCRE2_UTF | PCRE2_UCP | PCRE2_ALT_EXTENDED_CLASS,
                                 &errorcode, &erroroffset, NULL);
     auto jit_code = pcre2_jit_compile(m_compiled, PCRE2_JIT_COMPLETE);
     m_is_jit = (jit_code == 0);
     if (m_compiled == NULL) {
         PCRE2_UCHAR buffer[256];
         pcre2_get_error_message(errorcode, buffer, sizeof(buffer));
-        if (getenv_bool("OPENVINO_TOKENIZERS_PRINT_DEBUG_INFO", false)) {
-            std::cerr << "PCRE2 compilation failed at offset " << erroroffset << ": " << buffer << std::endl;
-        }
+        std::cerr << "[ WARNING ] PCRE2 compilation failed at offset " << erroroffset << ": " << buffer
+                  << ". The pattern will match nothing, so the text passes through unchanged. Pattern: "
+                  << pattern.substr(0, 200) << std::endl;
         return;
     }
 }
