@@ -448,30 +448,23 @@ class TransformersTokenizerPipelineParser:
         # but a BPE vocabulary still contains the Metaspace replacement characters.
         is_bpe = self.tokenizer_json["model"]["type"] == "BPE"
         if has_decoder and self.tokenizer_json["decoder"]["type"] == "Sequence":
-            decoders = self.tokenizer_json["decoder"]["decoders"]
-            strip_metaspace_prefix = False
-            for decoder_dict in decoders:
-                if decoder_dict.get("type") == "Metaspace":
-                    if is_bpe:
-                        self.pipeline.add_steps(RegexDecodingStep.parse_metaspace_dict(decoder_dict))
-                        strip_metaspace_prefix = self.metaspace_decoder_strips_prefix(decoder_dict)
-                    continue
+            for decoder_dict in self.tokenizer_json["decoder"]["decoders"]:
                 decoder_parser = self.decoding_map.get(decoder_dict.get("type"))
                 if decoder_parser is None:
                     pass
                     # raise ValueError(f"Decoder {decoder_dict} is not supported yet.")
                 else:
                     self.pipeline.add_steps(decoder_parser(decoder_dict))
-            if strip_metaspace_prefix and any(decoder_dict.get("type") == "Fuse" for decoder_dict in decoders):
-                self.pipeline.add_steps(RegexDecodingStep.strip_forward_space())
         elif has_decoder and self.tokenizer_json["decoder"]["type"] == "ByteLevel":
             self.pipeline.add_steps(CharsToBytesStep())
-        else:
+        elif has_decoder and self.tokenizer_json["decoder"]["type"] == "Metaspace":
             self.pipeline.add_steps(FuseStep())
-            if is_bpe and has_decoder and self.tokenizer_json["decoder"]["type"] == "Metaspace":
+            if is_bpe:
                 self.pipeline.add_steps(RegexDecodingStep.parse_metaspace_dict(self.tokenizer_json["decoder"]))
                 if self.metaspace_decoder_strips_prefix(self.tokenizer_json["decoder"]):
                     self.pipeline.add_steps(RegexDecodingStep.strip_forward_space())
+        else:
+            self.pipeline.add_steps(FuseStep())
 
         # strip forward space because VocabDecoderStep.from_hf_json modifies vocabulary
         if self.tokenizer_json["model"]["type"] in ["WordLevel", "WordPiece", "Unigram"]:

@@ -514,12 +514,9 @@ def _metaspace_bpe_tokenizer(decoder) -> PreTrainedTokenizerFast:
 
 
 @pytest.mark.parametrize("prepend_scheme", ["always", "first", "never"])
-@pytest.mark.parametrize("in_sequence", [False, True])
 @pytest.mark.parametrize("skip_special_tokens", [False, True])
-def test_bpe_metaspace_decoder(prepend_scheme, in_sequence, skip_special_tokens):
+def test_bpe_metaspace_decoder(prepend_scheme, skip_special_tokens):
     decoder = decoders.Metaspace(prepend_scheme=prepend_scheme)
-    if in_sequence:
-        decoder = decoders.Sequence([decoder, decoders.Fuse()])
     hf_tokenizer = _metaspace_bpe_tokenizer(decoder)
 
     _, ov_detokenizer = convert_tokenizer(hf_tokenizer, with_detokenizer=True, skip_special_tokens=skip_special_tokens)
