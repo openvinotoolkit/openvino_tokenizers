@@ -424,6 +424,13 @@ class TransformersTokenizerPipelineParser:
         "ByteLevel": lambda decode_dict: CharsToBytesStep(),
     }
 
+    @staticmethod
+    def metaspace_decoder_strips_prefix(decoder_dict: dict[str, Any]) -> bool:
+        prepend_scheme = decoder_dict.get("prepend_scheme")
+        if prepend_scheme is None:  # older tokenizer.json files only have the add_prefix_space flag
+            prepend_scheme = "always" if decoder_dict.get("add_prefix_space", True) else "never"
+        return prepend_scheme != "never"
+
     def decoding(self) -> None:
         self.pipeline.add_steps(
             VocabDecoderStep.from_hf_json(
@@ -437,6 +444,9 @@ class TransformersTokenizerPipelineParser:
         )
 
         has_decoder = self.tokenizer_json.get("decoder") is not None
+        # The vocabularies of WordLevel, WordPiece and Unigram are already normalized by VocabDecoderStep,
+        # but a BPE vocabulary still contains the Metaspace replacement characters.
+        is_bpe = self.tokenizer_json["model"]["type"] == "BPE"
         if has_decoder and self.tokenizer_json["decoder"]["type"] == "Sequence":
             for decoder_dict in self.tokenizer_json["decoder"]["decoders"]:
                 decoder_parser = self.decoding_map.get(decoder_dict.get("type"))
@@ -447,6 +457,12 @@ class TransformersTokenizerPipelineParser:
                     self.pipeline.add_steps(decoder_parser(decoder_dict))
         elif has_decoder and self.tokenizer_json["decoder"]["type"] == "ByteLevel":
             self.pipeline.add_steps(CharsToBytesStep())
+        elif has_decoder and self.tokenizer_json["decoder"]["type"] == "Metaspace":
+            self.pipeline.add_steps(FuseStep())
+            if is_bpe:
+                self.pipeline.add_steps(RegexDecodingStep.parse_metaspace_dict(self.tokenizer_json["decoder"]))
+                if self.metaspace_decoder_strips_prefix(self.tokenizer_json["decoder"]):
+                    self.pipeline.add_steps(RegexDecodingStep.strip_forward_space())
         else:
             self.pipeline.add_steps(FuseStep())
 

@@ -28,8 +28,8 @@ from openvino_tokenizers.tokenizer_pipeline import (
     UTF8ValidateStep,
 )
 from openvino_tokenizers.utils import TokenzierConversionParams
-from tokenizers import Tokenizer
-from tokenizers.models import Unigram
+from tokenizers import Tokenizer, decoders, pre_tokenizers
+from tokenizers.models import BPE, Unigram
 from transformers import PreTrainedTokenizerFast
 
 from tests.utils import get_hf_tokenizer
@@ -518,6 +518,32 @@ def test_unigram_model_preserves_fp32_scores(tmp_path):
 
     compiled_model = core.compile_model(model_path, "CPU", {"INFERENCE_PRECISION_HINT": "f16"})
     np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
+
+
+METASPACE_VOCAB = {"<unk>": 0, "▁": 1, "▁Hello": 2, "Hello": 3, ",": 4, "▁world": 5, "!": 6, "▁a": 7, "</s>": 8}
+METASPACE_IDS = [[2, 4, 5, 6], [3, 4, 5, 6], [1, 2], [7, 5], [2, 8], [8, 2, 5]]
+
+
+def _metaspace_bpe_tokenizer(decoder) -> PreTrainedTokenizerFast:
+    backend = Tokenizer(BPE(vocab=METASPACE_VOCAB, merges=[], unk_token="<unk>"))
+    backend.pre_tokenizer = pre_tokenizers.Metaspace(prepend_scheme="always")
+    backend.decoder = decoder
+    return PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>", eos_token="</s>")
+
+
+@pytest.mark.parametrize("prepend_scheme", ["always", "first", "never"])
+@pytest.mark.parametrize("skip_special_tokens", [False, True])
+def test_bpe_metaspace_decoder(prepend_scheme, skip_special_tokens):
+    decoder = decoders.Metaspace(prepend_scheme=prepend_scheme)
+    hf_tokenizer = _metaspace_bpe_tokenizer(decoder)
+
+    _, ov_detokenizer = convert_tokenizer(hf_tokenizer, with_detokenizer=True, skip_special_tokens=skip_special_tokens)
+    compiled_detokenizer = core.compile_model(ov_detokenizer)
+
+    for ids in METASPACE_IDS:
+        expected = hf_tokenizer.decode(ids, skip_special_tokens=skip_special_tokens)
+        actual = compiled_detokenizer([ids])["string_output"][0]
+        assert actual == expected, f"ids={ids}, prepend_scheme={prepend_scheme}"
 
 
 ################################################
