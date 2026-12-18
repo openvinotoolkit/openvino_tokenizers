@@ -40,6 +40,11 @@ bool Truncate::evaluate(ov::TensorVector& outputs, const ov::TensorVector& input
     std::string trunc_side = std::string(inputs[inputs.size() - 2].data<const char>(), inputs[inputs.size() - 2].get_size());
     std::string trunc_mode = std::string(inputs[inputs.size() - 1].data<const char>(), inputs[inputs.size() - 1].get_size());
     OPENVINO_ASSERT(trunc_side == "left" || trunc_side == "right", "Unknown truncation side: ", trunc_side);
+    // Tokenizer graphs pass max_length minus the number of special tokens added later, so a too small max_length
+    // arrives negative. The ends would then precede the begins and the following operations would read out of bounds.
+    OPENVINO_ASSERT(max_length >= 0,
+                    "max_length is too small: it should be at least the number of special tokens added by the tokenizer, ",
+                    -static_cast<int64_t>(max_length), " more needed");
     
     if (get_input_size() > m_num_inputs*3 + 1) {
         OPENVINO_ASSERT(trunc_mode == "only_first" || trunc_mode == "only_second" || trunc_mode == "longest_first", "Unknown truncation mode: ", trunc_mode);
