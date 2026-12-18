@@ -19,6 +19,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     NormalizationStep,
     NormalizeUnicode,
     PreTokenizatinStep,
+    RegexDecodingStep,
     RegexNormalizationStep,
     RegexSplitStep,
     SpecialToken,
@@ -28,6 +29,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
 )
 from openvino_tokenizers.utils import TokenzierConversionParams
 from tokenizers import Tokenizer, models, pre_tokenizers
+from tokenizers.models import Unigram
 from transformers import PreTrainedTokenizerFast
 
 from tests.utils import get_hf_tokenizer
@@ -292,6 +294,23 @@ def test_regex_normalization(test_string, expected, layer):
     assert res_ov[0] == expected
 
 
+@pytest.mark.parametrize(
+    "test_string, expected",
+    [
+        ("hello . how are you ? fine ! a , b", "hello. how are you? fine! a, b"),
+        ("i 'm sure it 's done , they 've gone , we 're here", "i'm sure it's done, they've gone, we're here"),
+        ("do n't stop", "don't stop"),
+        ("a \\ b", "a \\ b"),
+        ('print("a \\n b")', 'print("a \\n b")'),
+        ("let $x \\in A$ .", "let $x \\in A$."),
+    ],
+)
+def test_clean_up_tokenization_spaces(test_string, expected):
+    compiled_model = create_normalization_model(RegexDecodingStep.clean_up_tokenization_spaces())
+    res_ov = compiled_model([test_string])[0]
+    assert res_ov[0] == expected
+
+
 ############################################
 ######## Test PreTokenizatin Step ##########
 ############################################
@@ -513,6 +532,16 @@ def test_unigram_model(test_string, hf_charsmap_sentencepiece_tokenizer):
         for token in hf_charsmap_sentencepiece_tokenizer.backend_tokenizer.model.tokenize(string[0])
     ]
     assert (res_ov == res_hf).all()
+
+
+def test_unigram_model_preserves_fp32_scores(tmp_path):
+    backend = Tokenizer(Unigram([("<unk>", 0.0), ("a", -1.0), ("b", -1.0), ("ab", -2.0001)], 0))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>")
+    model_path = tmp_path / "tokenizer.xml"
+    ov.save_model(convert_tokenizer(tokenizer), model_path, compress_to_fp16=False)
+
+    compiled_model = core.compile_model(model_path, "CPU", {"INFERENCE_PRECISION_HINT": "f16"})
+    np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
 
 
 ################################################
