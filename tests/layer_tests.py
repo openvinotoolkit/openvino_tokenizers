@@ -348,6 +348,9 @@ text2image_prompts = [
     "A small cactus with a happy face in the Sahara desert.",
 ]
 
+# bigscience/bloom pre-tokenizer: HF (Oniguruma) reads the inner [...] as a nested character class
+bloom_splitter = RegexSplitStep(split_pattern=r" ?[^(\s|[.,!?…。，、।۔،])]+", behaviour="isolate")
+
 
 @pytest.mark.parametrize(
     "test_string, expected, layer",
@@ -402,6 +405,13 @@ text2image_prompts = [
             ("test", " ", "0", "9", "8", "7", "6", "5", "4", "3", "2", "1", " end"),
             RegexSplitStep.byte_level_splitter(individual_digits=True),
         ),
+        # expected pieces are what HF tokenizers' Split(behavior="isolated") returns for the same pattern
+        ("a  b", ("a", " ", " b"), bloom_splitter),
+        ("  a", (" ", " a"), bloom_splitter),
+        ("Hi, there!", ("Hi", ",", " there", "!"), bloom_splitter),
+        ("दो  स्पेस", ("दो", " ", " स्पेस"), bloom_splitter),
+        ("है। क्या?", ("है", "।", " क्या", "?"), bloom_splitter),
+        ("def f():\n    return 1", ("def", " f", "()", ":", "\n   ", " return", " 1"), bloom_splitter),
     ],
 )
 def test_regex_split(test_string, expected, layer):
