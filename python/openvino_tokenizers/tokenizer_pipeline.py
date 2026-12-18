@@ -302,6 +302,11 @@ class CharsmapStep(NormalizationStep):
     def __add__(self, other: "CharsmapStep") -> "CharsmapStep":
         if self.charsmap is not None and other.charsmap is not None:
             raise ValueError("Cannot add two CharsmapStep instances with non-None charsmap attributes")
+        if (self.charsmap is not None and other.normalization_form is not None) or (
+            other.charsmap is not None and self.normalization_form is not None
+        ):
+            # the op ignores the charsmap input when normalization_form is set
+            raise ValueError("Cannot add CharsmapStep with charsmap to CharsmapStep with normalization_form")
         if (
             self.normalization_form is not None
             and other.normalization_form is not None
@@ -1507,12 +1512,46 @@ class TokenizerPipeline:
         self.steps = [self.replace_normalization_step(step) for step in self.steps]
 
         charsmap_steps = [step for step in self.steps if isinstance(step, CharsmapStep)]
-        if len(charsmap_steps) > 1:
-            first_step_position = next(idx for idx, step in enumerate(self.steps) if isinstance(step, CharsmapStep))
-            steps_without_charsmaps = [step for step in self.steps if not isinstance(step, CharsmapStep)]
+        if len(charsmap_steps) < 2:
+            return
 
-            steps_without_charsmaps.insert(first_step_position, reduce(add, charsmap_steps))
-            self.steps = steps_without_charsmaps
+        try:
+            merged_step = reduce(add, charsmap_steps)
+        except ValueError:
+            # A step with a model charsmap cannot be merged with a normalization_form step.
+            # Keep such steps in place and merge only the steps between them.
+            self.steps = self._merge_charsmap_steps_between_charsmaps(self.steps)
+            return
+
+        first_step_position = next(idx for idx, step in enumerate(self.steps) if isinstance(step, CharsmapStep))
+        steps_without_charsmaps = [step for step in self.steps if not isinstance(step, CharsmapStep)]
+
+        steps_without_charsmaps.insert(first_step_position, merged_step)
+        self.steps = steps_without_charsmaps
+
+    @staticmethod
+    def _merge_charsmap_steps_between_charsmaps(steps: list[BasePipelineStep]) -> list[BasePipelineStep]:
+        new_steps = []
+        group_position, group = None, []
+
+        def flush_group() -> None:
+            if group:
+                new_steps.insert(group_position, reduce(add, group))
+                group.clear()
+
+        for step in steps:
+            if isinstance(step, CharsmapStep) and step.charsmap is not None:
+                flush_group()
+                new_steps.append(step)
+            elif isinstance(step, CharsmapStep):
+                if not group:
+                    group_position = len(new_steps)
+                group.append(step)
+            else:
+                new_steps.append(step)
+        flush_group()
+
+        return new_steps
 
     def del_duplicated_split_steps(self) -> None:
         metaspace_split = next(

@@ -1063,3 +1063,14 @@ def ov_hf_tokenizer_pair_with_trunc(request, use_left_padding, max_length):
 def test_pair_input(ov_hf_tokenizer_pair_with_trunc, test_string):
     result, diff = check_tokenizer_output(ov_hf_tokenizer_pair_with_trunc, test_string=test_string)
     assert result, diff
+
+
+@pytest.mark.parametrize("model_id", ["albert/albert-base-v2", "xlnet/xlnet-base-cased"])
+def test_precompiled_charsmap_with_normalization_form(model_id):
+    hf_tokenizer = AutoTokenizer.from_pretrained(model_id)
+    ov_tokenizer = Core().compile_model(convert_tokenizer(hf_tokenizer), "CPU")
+
+    for text in ["a\tb", "line1\nline2", "a  \n  b", "trailing   ", "zero\u200bwidth"]:
+        result = ov_tokenizer([text])
+        ov_ids = result["input_ids"][0][result["attention_mask"][0] == 1].tolist()
+        assert ov_ids == hf_tokenizer(text)["input_ids"], text
