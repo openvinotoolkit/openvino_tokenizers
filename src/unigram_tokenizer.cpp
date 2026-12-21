@@ -1,5 +1,6 @@
 #include "unigram_tokenizer.hpp"
 
+#include "absl/strings/str_format.h"
 #include "openvino/op/util/precision_sensitive_attribute.hpp"
 
 
@@ -130,9 +131,32 @@ UnigramTokenizerImpl::UnigramTokenizerImpl(
     if (m_trie.build(keys.size(), const_cast<char**>(keys.data()), nullptr, values.data()) != 0) {
         OPENVINO_THROW("[ UNIGRAM ] Failed to build trie");
     };
+
+    if (m_byte_fallback) {
+        // same <0xNN> names that BPETokenizer looks up for its byte fallback
+        for (int byte = 0; byte < 256; ++byte) {
+            m_byte_ids[byte] = m_trie.exactMatchSearch<int>(absl::StrFormat("<0x%02X>", byte).c_str());
+        }
+    }
     return;
 };
 
+// HF tokenizers spells a piece that is not in the vocabulary as <0xNN> tokens, but only if every
+// byte has one, otherwise the whole piece is one unk. The caller reverses `out`, so append last byte first.
+void UnigramTokenizerImpl::append_unknown_piece(absl::string_view piece, std::vector<int32_t>& out) const {
+    const auto byte_id = [this](char byte) {
+        return m_byte_ids[static_cast<uint8_t>(byte)];
+    };
+
+    if (m_byte_fallback && m_trie.exactMatchSearch<int>(piece.data(), piece.size()) < 0 &&
+        std::all_of(piece.begin(), piece.end(), [&](char byte) {
+            return byte_id(byte) >= 0;
+        })) {
+        std::transform(piece.rbegin(), piece.rend(), std::back_inserter(out), byte_id);
+    } else {
+        out.push_back(m_unk_token_id);
+    }
+}
 
 std::vector<int32_t> UnigramTokenizerImpl::tokenize(absl::string_view text) {
     std::vector<int32_t> result;
@@ -212,16 +236,19 @@ void UnigramTokenizerImpl::tokenize_into(
     // backtrack to get the best path
     int ends_at = input_length;
     const auto out_start = out.size();
-    int prev_token_id = -1;
     while (ends_at > 0) {
         const auto &node = best_path[ends_at];
-        ends_at = node.starts_at;
-        if (node.token_id == m_unk_token_id && prev_token_id == m_unk_token_id) {
-            // skip consecutive unk tokens
+        if (node.token_id != m_unk_token_id) {
+            out.push_back(node.token_id);
+            ends_at = node.starts_at;
             continue;
         };
-        out.push_back(node.token_id);
-        prev_token_id = node.token_id;
+        // consecutive unk tokens form one unknown piece
+        const int piece_end = ends_at;
+        while (ends_at > 0 && best_path[ends_at].token_id == m_unk_token_id) {
+            ends_at = best_path[ends_at].starts_at;
+        };
+        append_unknown_piece(text.substr(ends_at, piece_end - ends_at), out);
     };
     std::reverse(out.begin() + out_start, out.end());
 }
