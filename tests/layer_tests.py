@@ -520,6 +520,17 @@ def test_unigram_model_preserves_fp32_scores(tmp_path):
     np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
 
 
+def test_unigram_model_sums_path_scores_in_double():
+    # "a" + "bc" and "ab" + "c" have the same score in float32 (-1.0), but "ab" + "c" is higher in float64.
+    # Hugging Face sums path scores in f64, so it picks "ab" + "c".
+    vocab = [("<unk>", 0.0), ("a", -1.0), ("ab", -1.0), ("bc", -1e-8), ("c", -5e-9)]
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=Tokenizer(Unigram(vocab, 0)), unk_token="<unk>")
+    compiled_model = core.compile_model(convert_tokenizer(tokenizer))
+
+    assert tokenizer("abc")["input_ids"] == [2, 4]
+    np.testing.assert_array_equal(compiled_model([np.array(["abc"])])["input_ids"], [[2, 4]])
+
+
 ################################################
 ########## Test PostTokenizatin Step ###########
 ################################################

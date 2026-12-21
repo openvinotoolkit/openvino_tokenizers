@@ -23,7 +23,8 @@ using Scores = std::vector<float>;
 
 struct BestPathNode {
     int token_id = 0;
-    float best_score = 0;
+    // Sum path scores in double, as Hugging Face does in f64: a float sum breaks near ties differently.
+    double best_score = 0;
     int starts_at = -1;
 
     BestPathNode() = default;
