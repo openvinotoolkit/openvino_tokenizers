@@ -2,9 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //
 
+#include <charconv>
+
 #include "byte_fallback.hpp"
 #include "utils.hpp"
-#include "sentence_piece.hpp"
 
 using namespace ov;
 
@@ -34,10 +35,11 @@ bool ByteFallback::evaluate(ov::TensorVector& outputs, const ov::TensorVector& i
         new_begins[i] = char_offset;
 
         auto token = std::string(chars + begins[i], chars + ends[i]);
-        if (token.length() == 6 && token.rfind("<") == 0 && token.rfind(">") == 5) {
-            // convert "byte tokens" into bytes
-            int ch = sentencepiece::PieceToByte(token);
-            new_chars[char_offset++] = ch;
+        uint8_t byte = 0;
+        // convert "byte tokens" into bytes: "<0x", two hex digits and ">"; tokens like "<html>" have the same length
+        if (token.length() == 6 && token.starts_with("<0x") && token.back() == '>' &&
+            std::from_chars(&token[3], &token[5], byte, 16).ptr == &token[5]) {
+            new_chars[char_offset++] = byte;
         } else {
             std::copy(token.begin(), token.end(), &new_chars[char_offset]);
             char_offset += token.size();
