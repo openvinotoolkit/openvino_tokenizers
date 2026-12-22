@@ -28,8 +28,8 @@ from openvino_tokenizers.tokenizer_pipeline import (
     UTF8ValidateStep,
 )
 from openvino_tokenizers.utils import TokenzierConversionParams, create_string_constant_node
-from tokenizers import Tokenizer
-from tokenizers.models import Unigram
+from tokenizers import Tokenizer, decoders
+from tokenizers.models import BPE, Unigram
 from transformers import PreTrainedTokenizerFast
 
 from tests.utils import get_hf_tokenizer
@@ -309,6 +309,32 @@ def test_clean_up_tokenization_spaces(test_string, expected):
     compiled_model = create_normalization_model(RegexDecodingStep.clean_up_tokenization_spaces())
     res_ov = compiled_model([test_string])[0]
     assert res_ov[0] == expected
+
+
+@pytest.mark.parametrize(
+    "tokens, expected",
+    [
+        # Gemma tokens that have the same length and brackets as the byte tokens
+        *((["a", tag, "a"], f"a{tag}a") for tag in ("<html>", "<body>", "<code>", "<span>", "<bbox>")),
+        *((["a", tag, "a"], f"a{tag}a") for tag in ("</div>", "</sub>", "</sup>", "</img>")),
+        (["a", "<0x0A>", "a"], "a\na"),
+        (["a", "<0x7e>", "a"], "a~a"),
+        (["<0xE6>", "<0x97>", "<0xA5>"], "日"),
+        (["<0xE6>", "<0x97>", "<0xA5>", "<html>", "<0x0A>"], "日<html>\n"),
+        (["a", "<0xZZ>", "a"], "a<0xZZ>a"),
+        (["a", "<0x4G>", "a"], "a<0x4G>a"),
+    ],
+)
+def test_byte_fallback_decoding(tokens, expected):
+    vocab = {token: idx for idx, token in enumerate(dict.fromkeys(["<unk>", *tokens]))}
+    tokenizer = Tokenizer(BPE(vocab, [], unk_token="<unk>", byte_fallback=True))
+    tokenizer.decoder = decoders.Sequence([decoders.ByteFallback(), decoders.Fuse()])
+    hf_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>")
+    _, ov_detokenizer = convert_tokenizer(hf_tokenizer, with_detokenizer=True)
+
+    token_ids = [vocab[token] for token in tokens]
+    assert hf_tokenizer.decode(token_ids) == expected
+    assert core.compile_model(ov_detokenizer)(np.array([token_ids]))["string_output"][0] == expected
 
 
 ############################################
