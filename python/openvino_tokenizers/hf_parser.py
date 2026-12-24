@@ -429,7 +429,7 @@ class TransformersTokenizerPipelineParser:
             VocabDecoderStep.from_hf_json(
                 tokenizer_json=self.tokenizer_json,
                 pipeline_vocab=self.pipeline.vocab,
-                skip_tokens=parse_special_tokens(self.original_tokenizer),
+                skip_tokens=get_skip_tokens(self.tokenizer_json, parse_special_tokens(self.original_tokenizer)),
                 added_tokens=parse_special_tokens(self.original_tokenizer, only_special_tokens=False),
                 do_skip_tokens=self.skip_special_tokens,
                 is_byte_level=self.pipeline.is_byte_level,
@@ -500,6 +500,28 @@ def parse_special_tokens(hf_tokenizer: PreTrainedTokenizerBase, only_special_tok
             result[unk_token_id] = hf_tokenizer.unk_token
 
     return result
+
+
+def get_skip_tokens(tokenizer_json: dict[str, Any], special_tokens: dict[int, str]) -> dict[int, str]:
+    """
+    Add the vocab ids whose token is the content of a special token to the special tokens.
+
+    Hugging Face skips a token in decoding when its text is a special token, whatever its id. So a vocab
+    entry with the same text as a special token is skipped too, like "<unk>" at id 3 in
+    almanach/camembert-base, where the special "<unk>" token is id 4.
+    """
+    special_contents = set(special_tokens.values())
+    vocab = tokenizer_json["model"].get("vocab") or []
+    if isinstance(vocab, dict):
+        vocab_items = vocab.items()
+    else:
+        vocab_items = ((token, idx) for idx, (token, *_) in enumerate(vocab))
+
+    skip_tokens = dict(special_tokens)
+    for token, idx in vocab_items:
+        if token in special_contents:
+            skip_tokens.setdefault(idx, token)
+    return skip_tokens
 
 
 def convert_fast_tokenizer(
