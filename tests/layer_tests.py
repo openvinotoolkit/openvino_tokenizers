@@ -410,6 +410,19 @@ def test_regex_split(test_string, expected, layer):
     assert (res_ov == expected).all()
 
 
+@pytest.mark.parametrize(
+    "test_strings, expected",
+    [
+        (["", ""], ["", ""]),
+        (["", "", ""], ["", "", ""]),
+    ],
+)
+def test_regex_split_empty_batch(test_strings, expected):
+    compiled_model = create_splitting_model(RegexSplitStep.whitespace_splitter())
+    res_ov = compiled_model(test_strings)[0]
+    assert list(res_ov) == expected
+
+
 def create_special_tokens_split(special_tokens: list[SpecialToken]) -> ov.CompiledModel:
     layer = SpecialTokensSplit(special_tokens)
 
