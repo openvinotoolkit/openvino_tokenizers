@@ -411,17 +411,29 @@ def test_regex_split(test_string, expected, layer):
 
 
 @pytest.mark.parametrize(
-    "test_strings, expected",
+    "test_strings",
     [
-        (["", ""], ["", ""]),
-        (["", "", ""], ["", "", ""]),
+        [],
+        [""],
+        ["", ""],
+        ["", "", ""],
     ],
 )
-def test_regex_split_empty_batch(test_strings, expected):
-    compiled_model = create_splitting_model(RegexSplitStep.whitespace_splitter())
-    res_ov = compiled_model(test_strings)[0]
-    assert list(res_ov) == expected
+def test_regex_split_empty_batch(test_strings):
+    layer = RegexSplitStep.whitespace_splitter()
 
+    input_node = op.Parameter(Type.string, PartialShape(["?"]))
+    output = _get_factory().create("StringTensorUnpack", input_node.outputs()).outputs()
+    output = TokenizerPipeline.add_ragged_dimension(output)
+    output = layer.get_ov_subgraph(output)
+
+    splitter = Model(output[:2], [input_node], "splitter")
+    compiled_model = core.compile_model(splitter)
+
+    res_ov = compiled_model([np.array(test_strings, dtype=str)])
+    expected = np.zeros(len(test_strings), dtype=np.int32)
+    assert np.array_equal(res_ov[0], expected)
+    assert np.array_equal(res_ov[1], expected)
 
 def create_special_tokens_split(special_tokens: list[SpecialToken]) -> ov.CompiledModel:
     layer = SpecialTokensSplit(special_tokens)
