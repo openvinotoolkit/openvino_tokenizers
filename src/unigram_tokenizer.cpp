@@ -157,7 +157,7 @@ void UnigramTokenizerImpl::tokenize_into(
     }
 
     const int input_length = text.size();
-    const float unk_score = m_min_score - unigram_impl::UNK_PENALTY;
+    const double unk_score = static_cast<double>(m_min_score) - unigram_impl::UNK_PENALTY;
     auto& best_path = scratch.best_path;
     best_path.assign(input_length + 1, unigram_impl::BestPathNode(m_unk_token_id));
     out.reserve(out.size() + static_cast<size_t>(input_length));
@@ -183,7 +183,7 @@ void UnigramTokenizerImpl::tokenize_into(
 
                 // scores for special tokens should be precomputed and stored in m_scores
                 const auto score = m_scores[token_id];
-                const auto candidate_best_score = score + best_score_so_far;
+                const double candidate_best_score = static_cast<double>(score) + best_score_so_far;
 
                 if (target_node.starts_at == -1 || candidate_best_score > target_node.best_score) {
                     target_node.best_score = candidate_best_score;
