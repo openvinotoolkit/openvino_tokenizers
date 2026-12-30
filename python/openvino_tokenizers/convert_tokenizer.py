@@ -126,7 +126,9 @@ def convert_tokenizer(
     if isinstance(tokenizer_object, PreTrainedTokenizerBase):
         if can_use_sentencepiece and (not tokenizer_object.is_fast or params.use_sentencepiece_backend):
             logger.info("Convert tokenizer using SentencePiece .model file.")
-            ov_tokenizers = convert_sentencepiece_model_tokenizer(tokenizer_object, params)
+            ov_tokenizers = convert_sentencepiece_model_tokenizer(
+                tokenizer_object, params, add_attention_mask=params.add_attention_mask
+            )
         elif is_tiktoken_model(tokenizer_object):
             logger.info("Convert tiktoken-based tokenizer")
             ov_tokenizers = convert_tiktoken_model_tokenizer(tokenizer_object, params)
