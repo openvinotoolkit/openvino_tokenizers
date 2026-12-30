@@ -410,6 +410,25 @@ def test_regex_split(test_string, expected, layer):
     assert (res_ov == expected).all()
 
 
+@pytest.mark.parametrize("batch_size", [2, 3])
+@pytest.mark.parametrize(
+    "layer",
+    [RegexSplitStep.whitespace_splitter(), RegexSplitStep.metaspace_splitter()],
+    ids=["whitespace", "metaspace"],
+)
+def test_regex_split_empty_strings_keep_batch_size(batch_size, layer):
+    input_node = op.Parameter(Type.string, PartialShape(["?"]))
+    output = _get_opset_factory("opset15").create("StringTensorUnpack", input_node.outputs()).outputs()
+    output = TokenizerPipeline.add_ragged_dimension(output)
+    output = layer.get_ov_subgraph(output)
+    compiled_model = core.compile_model(Model(output[:2], [input_node], "splitter"))
+
+    ragged_begins, ragged_ends = compiled_model([""] * batch_size).values()
+    assert ragged_begins.shape == (batch_size,)
+    assert ragged_ends.shape == (batch_size,)
+    assert (ragged_begins == ragged_ends).all()
+
+
 def create_special_tokens_split(special_tokens: list[SpecialToken]) -> ov.CompiledModel:
     layer = SpecialTokensSplit(special_tokens)
 
