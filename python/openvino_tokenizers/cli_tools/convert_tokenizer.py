@@ -2,7 +2,7 @@
 # Copyright (C) 2023-2025 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
 
-from argparse import Action, ArgumentError, ArgumentParser
+from argparse import Action, ArgumentParser, ArgumentTypeError
 from pathlib import Path
 
 from openvino import Type, save_model
@@ -24,7 +24,7 @@ class StringToTypeAction(Action):
 def check_positive_int(value: str) -> int:
     int_value = int(value)
     if int_value <= 0:
-        raise ArgumentError(f"Value must be positive integer, got: {value}")
+        raise ArgumentTypeError(f"Value must be positive integer, got: {value}")
     return int_value
 
 
