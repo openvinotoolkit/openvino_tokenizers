@@ -674,125 +674,126 @@ def run(args) -> None:
         sys.exit(1)
 
     # ── Step 2 ────────────────────────────────────────────────────────────────
-    _step(2, total_steps, "Converting to OpenVINO")
     saved_dir = None
     try:
-        ov_tokenizer, ov_detokenizer = step_convert(
-            hf_tokenizer=hf_tokenizer,
-            with_detokenizer=not args.no_detokenizer,
-            use_sentencepiece_backend=args.use_sentencepiece_backend,
-            use_max_padding=args.use_max_padding,
-            max_length=args.max_length,
-            truncation=args.truncation,
-        )
-        if has_genai:
-            import tempfile
-
-            from openvino import save_model
-
-            from openvino_tokenizers import convert_tokenizer
-
-            saved_dir = tempfile.mkdtemp(prefix="check_tokenizer_")
-            ov_tok_model, ov_detok_model = convert_tokenizer(
-                hf_tokenizer,
-                with_detokenizer=True,
+        _step(2, total_steps, "Converting to OpenVINO")
+        try:
+            ov_tokenizer, ov_detokenizer = step_convert(
+                hf_tokenizer=hf_tokenizer,
+                with_detokenizer=not args.no_detokenizer,
                 use_sentencepiece_backend=args.use_sentencepiece_backend,
                 use_max_padding=args.use_max_padding,
                 max_length=args.max_length,
                 truncation=args.truncation,
             )
-            save_model(ov_tok_model, f"{saved_dir}/openvino_tokenizer.xml")
-            save_model(ov_detok_model, f"{saved_dir}/openvino_detokenizer.xml")
-    except Exception:
-        _fail("Conversion failed:")
-        traceback.print_exc(file=sys.stderr)
-        sys.exit(1)
+            if has_genai:
+                import tempfile
 
-    # ── Step 3 ────────────────────────────────────────────────────────────────
-    n_strings = len(ALL_TEST_STRINGS)
-    _step(3, total_steps, f"Testing against {n_strings} strings")
-    try:
-        n_failures = step_test_tokenizer(
-            hf_tokenizer=hf_tokenizer,
-            ov_tokenizer=ov_tokenizer,
-            ov_detokenizer=ov_detokenizer,
-            add_special_tokens=not args.no_special_tokens,
-            skip_special_tokens=args.skip_special_tokens,  # True by default
-            skip_missing_outputs=args.skip_missing_outputs,
-            use_max_padding=args.use_max_padding,
-            max_length=args.max_length,
-            truncation=args.truncation,
-        )
-        if n_failures:
-            exit_code = 1
-    except Exception:
-        _fail("Testing raised an unexpected exception:")
-        traceback.print_exc(file=sys.stderr)
-        exit_code = 1
+                from openvino import save_model
 
-    # ── Step 4 (optional) ─────────────────────────────────────────────────────
-    if has_genai and saved_dir is not None:
-        _step(4, total_steps, "Testing via openvino_genai.Tokenizer (encode + decode + special tokens)")
+                from openvino_tokenizers import convert_tokenizer
+
+                saved_dir = tempfile.mkdtemp(prefix="check_tokenizer_")
+                ov_tok_model, ov_detok_model = convert_tokenizer(
+                    hf_tokenizer,
+                    with_detokenizer=True,
+                    use_sentencepiece_backend=args.use_sentencepiece_backend,
+                    use_max_padding=args.use_max_padding,
+                    max_length=args.max_length,
+                    truncation=args.truncation,
+                )
+                save_model(ov_tok_model, f"{saved_dir}/openvino_tokenizer.xml")
+                save_model(ov_detok_model, f"{saved_dir}/openvino_detokenizer.xml")
+        except Exception:
+            _fail("Conversion failed:")
+            traceback.print_exc(file=sys.stderr)
+            sys.exit(1)
+
+        # ── Step 3 ────────────────────────────────────────────────────────────────
+        n_strings = len(ALL_TEST_STRINGS)
+        _step(3, total_steps, f"Testing against {n_strings} strings")
         try:
-            n_genai_failures = step_test_genai(
+            n_failures = step_test_tokenizer(
                 hf_tokenizer=hf_tokenizer,
-                saved_dir=saved_dir,
+                ov_tokenizer=ov_tokenizer,
+                ov_detokenizer=ov_detokenizer,
+                add_special_tokens=not args.no_special_tokens,
+                skip_special_tokens=args.skip_special_tokens,  # True by default
                 skip_missing_outputs=args.skip_missing_outputs,
                 use_max_padding=args.use_max_padding,
                 max_length=args.max_length,
                 truncation=args.truncation,
             )
-            if n_genai_failures:
+            if n_failures:
                 exit_code = 1
         except Exception:
-            _fail("GenAI testing raised an unexpected exception:")
+            _fail("Testing raised an unexpected exception:")
             traceback.print_exc(file=sys.stderr)
             exit_code = 1
 
-    # ── Step 5 (optional) ────────────────────────────────────────────────────
-    if has_genai and saved_dir is not None:
-        _step(5, total_steps, "Testing HF vs OpenVINO GenAI chat history + tokenization")
-        try:
-            n_chat_failures = step_test_genai_chat_history(
-                hf_tokenizer=hf_tokenizer,
-                saved_dir=saved_dir,
-            )
-            if n_chat_failures:
+        # ── Step 4 (optional) ─────────────────────────────────────────────────────
+        if has_genai and saved_dir is not None:
+            _step(4, total_steps, "Testing via openvino_genai.Tokenizer (encode + decode + special tokens)")
+            try:
+                n_genai_failures = step_test_genai(
+                    hf_tokenizer=hf_tokenizer,
+                    saved_dir=saved_dir,
+                    skip_missing_outputs=args.skip_missing_outputs,
+                    use_max_padding=args.use_max_padding,
+                    max_length=args.max_length,
+                    truncation=args.truncation,
+                )
+                if n_genai_failures:
+                    exit_code = 1
+            except Exception:
+                _fail("GenAI testing raised an unexpected exception:")
+                traceback.print_exc(file=sys.stderr)
                 exit_code = 1
-        except Exception:
-            _fail("GenAI chat history testing raised an unexpected exception:")
-            traceback.print_exc(file=sys.stderr)
-            exit_code = 1
 
-    # ── Step 6 (optional, warnings or errors depending on backend) ────────────
-    if has_genai and saved_dir is not None:
-        strict_advanced = _is_tokenizers_backend(hf_tokenizer)
-        label = "errors" if strict_advanced else "warnings only"
-        _step(6, total_steps, f"Testing openvino_genai.Tokenizer padding + pair inputs ({label})")
-        try:
-            n_advanced = step_test_genai_advanced(
-                hf_tokenizer=hf_tokenizer,
-                saved_dir=saved_dir,
-                strict=strict_advanced,
-                use_max_padding=args.use_max_padding,
-                truncation=args.truncation,
-                max_length=args.max_length,
-            )
-            if strict_advanced and n_advanced:
+        # ── Step 5 (optional) ────────────────────────────────────────────────────
+        if has_genai and saved_dir is not None:
+            _step(5, total_steps, "Testing HF vs OpenVINO GenAI chat history + tokenization")
+            try:
+                n_chat_failures = step_test_genai_chat_history(
+                    hf_tokenizer=hf_tokenizer,
+                    saved_dir=saved_dir,
+                )
+                if n_chat_failures:
+                    exit_code = 1
+            except Exception:
+                _fail("GenAI chat history testing raised an unexpected exception:")
+                traceback.print_exc(file=sys.stderr)
                 exit_code = 1
-        except Exception:
-            if strict_advanced:
-                _fail("Advanced GenAI testing raised an unexpected exception:")
-                exit_code = 1
-            else:
-                _warn("Advanced GenAI testing raised an unexpected exception:")
-            traceback.print_exc(file=sys.stderr)
-    elif not has_genai:
-        print("\n  (skipping steps 4-6 — openvino_genai not installed)")
 
-    if saved_dir is not None:
-        import shutil
-        shutil.rmtree(saved_dir, ignore_errors=True)
+        # ── Step 6 (optional, warnings or errors depending on backend) ────────────
+        if has_genai and saved_dir is not None:
+            strict_advanced = _is_tokenizers_backend(hf_tokenizer)
+            label = "errors" if strict_advanced else "warnings only"
+            _step(6, total_steps, f"Testing openvino_genai.Tokenizer padding + pair inputs ({label})")
+            try:
+                n_advanced = step_test_genai_advanced(
+                    hf_tokenizer=hf_tokenizer,
+                    saved_dir=saved_dir,
+                    strict=strict_advanced,
+                    use_max_padding=args.use_max_padding,
+                    truncation=args.truncation,
+                    max_length=args.max_length,
+                )
+                if strict_advanced and n_advanced:
+                    exit_code = 1
+            except Exception:
+                if strict_advanced:
+                    _fail("Advanced GenAI testing raised an unexpected exception:")
+                    exit_code = 1
+                else:
+                    _warn("Advanced GenAI testing raised an unexpected exception:")
+                traceback.print_exc(file=sys.stderr)
+        elif not has_genai:
+            print("\n  (skipping steps 4-6 — openvino_genai not installed)")
+    finally:
+        if saved_dir is not None:
+            import shutil
+            shutil.rmtree(saved_dir, ignore_errors=True)
 
     print()
     sys.exit(exit_code)
