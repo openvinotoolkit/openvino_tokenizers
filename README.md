@@ -496,7 +496,7 @@ OpenVINO-converted equivalent without writing any code:
 
 ```shell
 openvino_tokenizers check bert-base-uncased
-# with openvino_genai installed all 5 steps are run automatically:
+# with openvino_genai installed all 6 steps are run automatically:
 openvino_tokenizers check LiquidAI/LFM2-1.2B --skip-missing-outputs
 ```
 
@@ -512,11 +512,12 @@ Steps performed:
 |------|-------------|----------|
 | 1 | Load the HuggingFace tokenizer | `transformers` |
 | 2 | Convert to OpenVINO (tokenizer + detokenizer) | `openvino_tokenizers` |
-| 3 | Encode/decode a built-in suite of 31 strings and compare outputs | `openvino_tokenizers` |
+| 3 | Encode/decode a built-in suite of 39 strings and compare outputs | `openvino_tokenizers` |
 | 4 | Run `openvino_genai.Tokenizer` encode/decode checks (hard failure) | `openvino_genai` |
-| 5 | Test padding and pair-input handling (warnings only) | `openvino_genai` |
+| 5 | Compare HuggingFace and OpenVINO GenAI chat-template output and tokenization (hard failure; skipped if tokenizer has no chat template) | `openvino_genai` |
+| 6 | Test padding and pair-input handling (errors for TokenizersBackend tokenizers including PreTrainedTokenizerFast fallback, warnings only for other tokenizer types) | `openvino_genai` |
 
-Exit code is `0` if all hard steps pass, `1` otherwise. Step 5 warnings never affect the exit code.
+Exit code is `0` if all hard steps pass, `1` otherwise. Step 5 mismatches or exceptions are hard failures. Step 6 failures or exceptions are errors for `TokenizersBackend` tokenizers (including the `PreTrainedTokenizerFast` fallback), but warnings only for other tokenizer types. If `openvino_genai` is not installed, Steps 4-6 are skipped; Step 5 is also skipped when `hf_tokenizer.chat_template` is `None`.
 
 ## Test Results
 
