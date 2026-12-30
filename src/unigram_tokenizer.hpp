@@ -9,6 +9,7 @@
 #    pragma warning(disable : 4275)
 #endif
 
+#include <array>
 #include <openvino/op/op.hpp>
 #include "utils.hpp"
 #include "darts_clone/darts.h"
@@ -45,6 +46,10 @@ private:
     bool m_byte_fallback = false;
     const int m_unk_token_id = 0;
     bool m_fuse_unk = false;
+    std::array<int, 256> m_byte_ids{};  // ids of <0xNN> tokens, -1 if missing
+
+    void append_unknown_piece(absl::string_view piece, std::vector<int32_t>& out) const;
+
 public:
     UnigramTokenizerImpl(
         unigram_impl::Vocab& vocab,

@@ -520,6 +520,36 @@ def test_unigram_model_preserves_fp32_scores(tmp_path):
     np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
 
 
+UNIGRAM_BYTE_TOKENS = [(f"<0x{byte:02X}>", -10.0) for byte in range(256)]
+
+
+def check_unigram_byte_fallback(text, byte_tokens, byte_fallback):
+    vocab = [("<unk>", 0.0), ("a", -1.0), ("b", -1.0), ("こんにちは", -2.0), ("世界", -2.0), *byte_tokens]
+    backend = Tokenizer(Unigram(vocab, unk_id=0, byte_fallback=byte_fallback))
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>")
+
+    compiled_model = core.compile_model(convert_tokenizer(tokenizer), "CPU")
+    np.testing.assert_array_equal(compiled_model([np.array([text])])["input_ids"][0], backend.encode(text).ids)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["a\nb", "a\tb", "aéb", "a😀b", "こんにちは\n世界"],
+    ids=["newline", "tab", "two_bytes", "four_bytes", "japanese_newline"],
+)
+def test_unigram_byte_fallback(text):
+    check_unigram_byte_fallback(text, UNIGRAM_BYTE_TOKENS, byte_fallback=True)
+
+
+@pytest.mark.parametrize(
+    "byte_tokens, byte_fallback",
+    [(UNIGRAM_BYTE_TOKENS, False), ([], True), ([("<0xC3>", -10.0)], True)],
+    ids=["disabled", "no_byte_tokens", "partial_byte_tokens"],
+)
+def test_unigram_byte_fallback_not_applied(byte_tokens, byte_fallback):
+    check_unigram_byte_fallback("aéb", byte_tokens, byte_fallback)
+
+
 ################################################
 ########## Test PostTokenizatin Step ###########
 ################################################
