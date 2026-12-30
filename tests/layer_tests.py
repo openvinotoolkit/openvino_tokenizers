@@ -28,7 +28,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     UTF8ValidateStep,
 )
 from openvino_tokenizers.utils import TokenzierConversionParams, create_string_constant_node
-from tokenizers import Tokenizer
+from tokenizers import Tokenizer, decoders, pre_tokenizers
 from tokenizers.models import Unigram
 from transformers import PreTrainedTokenizerFast
 
@@ -518,6 +518,24 @@ def test_unigram_model_preserves_fp32_scores(tmp_path):
 
     compiled_model = core.compile_model(model_path, "CPU", {"INFERENCE_PRECISION_HINT": "f16"})
     np.testing.assert_array_equal(compiled_model([np.array(["ab"])])["input_ids"], [[1, 2]])
+
+
+@pytest.mark.parametrize("skip_special_tokens", [True, False])
+def test_detokenizer_skips_vocab_tokens_with_special_token_content(skip_special_tokens):
+    # "<unk>" is in the vocab twice, as in almanach/camembert-base: the model emits id 1 for unknown
+    # characters, but the special token is id 3. Hugging Face skips special tokens by their content,
+    # so it skips id 1 too.
+    vocab = [("<pad>", 0.0), ("<unk>", 0.0), ("▁a", -1.0), ("<unk>", -100.0)]
+    backend = Tokenizer(Unigram(vocab, 1))
+    backend.pre_tokenizer = pre_tokenizers.Metaspace()
+    backend.decoder = decoders.Metaspace()
+    tokenizer = PreTrainedTokenizerFast(tokenizer_object=backend, unk_token="<unk>", pad_token="<pad>")
+    _, detokenizer = convert_tokenizer(tokenizer, with_detokenizer=True, skip_special_tokens=skip_special_tokens)
+    token_ids = tokenizer("ab")["input_ids"]
+
+    assert token_ids == [2, 1]
+    res_ov = core.compile_model(detokenizer)(np.array([token_ids]))["string_output"]
+    assert res_ov[0] == tokenizer.decode(token_ids, skip_special_tokens=skip_special_tokens)
 
 
 ################################################
