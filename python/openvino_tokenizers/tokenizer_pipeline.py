@@ -1530,6 +1530,12 @@ class TokenizerPipeline:
     def merge_normalization_steps(self) -> None:
         self.steps = [self.replace_normalization_step(step) for step in self.steps]
 
+        # LowercaseStep is not merged with a model charsmap step, which must still keep whitespace next to it
+        if any(isinstance(step, LowercaseStep) for step in self.steps):
+            for step in self.steps:
+                if isinstance(step, CharsmapStep) and step.charsmap is not None:
+                    step.remove_extra_whitespaces = False
+
         charsmap_steps = [step for step in self.steps if isinstance(step, CharsmapStep)]
         if len(charsmap_steps) > 1:
             first_step_position = next(idx for idx, step in enumerate(self.steps) if isinstance(step, CharsmapStep))
