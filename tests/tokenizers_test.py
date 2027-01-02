@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 # Copyright (C) 2018-2026 Intel Corporation
 # SPDX-License-Identifier: Apache-2.0
+import base64
 import difflib
+import json
 import os
 import sys
 from collections import namedtuple
@@ -32,7 +34,10 @@ from openvino_tokenizers._testing_data import (
 )
 from openvino_tokenizers.constants import ORIGINAL_TOKENIZER_CLASS_NAME, rt_info_to_hf_attribute_map
 from openvino_tokenizers.utils import TokenzierConversionParams, get_hf_tokenizer_attribute
-from transformers import AutoTokenizer
+from tokenizers import Tokenizer, normalizers
+from tokenizers.models import Unigram, WordPiece
+from tokenizers.pre_tokenizers import BertPreTokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from tests.utils import AsyncTokenizerRunner, get_hf_tokenizer
 
@@ -1063,3 +1068,39 @@ def ov_hf_tokenizer_pair_with_trunc(request, use_left_padding, max_length):
 def test_pair_input(ov_hf_tokenizer_pair_with_trunc, test_string):
     result, diff = check_tokenizer_output(ov_hf_tokenizer_pair_with_trunc, test_string=test_string)
     assert result, diff
+
+
+@pytest.mark.parametrize(
+    "normalizer",
+    [normalizers.BertNormalizer(lowercase=True), normalizers.Lowercase()],
+    ids=["bert", "lowercase"],
+)
+def test_lowercase_is_not_case_folding(normalizer):
+    vocab = ["[UNK]", "α", "αι", "ς", "σ", "µ", "μ", "ſ", "s", "λογος", "λογοσ"]
+    tokenizer = Tokenizer(WordPiece({token: i for i, token in enumerate(vocab)}, unk_token="[UNK]"))
+    tokenizer.normalizer = normalizer
+    tokenizer.pre_tokenizer = BertPreTokenizer()
+    hf_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]")
+    ov_tokenizer = Core().compile_model(convert_tokenizer(hf_tokenizer), "CPU")
+
+    for test_string in ["ς µ ſ ᾳ", "λογος ΛΟΓΟΣ"]:
+        result, diff = check_tokenizer_output((hf_tokenizer, ov_tokenizer), test_string=test_string)
+        assert result, diff
+
+
+@pytest.mark.parametrize("lowercase_first", [True, False])
+def test_lowercase_with_precompiled_charsmap_keeps_whitespace(lowercase_first):
+    source = AutoTokenizer.from_pretrained("albert/albert-base-v2").backend_tokenizer
+    steps = json.loads(source.to_str())["normalizer"]["normalizers"]
+    charsmap = next(step["precompiled_charsmap"] for step in steps if step["type"] == "Precompiled")
+    normalizer = [normalizers.Lowercase(), normalizers.Precompiled(base64.b64decode(charsmap))]
+
+    vocab = [("<unk>", 0.0), (" ", -1.0), ("a", -1.0), ("b", -1.0)]
+    tokenizer = Tokenizer(Unigram(vocab, unk_id=0))
+    tokenizer.normalizer = normalizers.Sequence(normalizer if lowercase_first else normalizer[::-1])
+    hf_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="<unk>")
+    ov_tokenizer = Core().compile_model(convert_tokenizer(hf_tokenizer), "CPU")
+
+    for test_string in ["A b ", "  a  B", " "]:
+        result, diff = check_tokenizer_output((hf_tokenizer, ov_tokenizer), test_string=test_string)
+        assert result, diff

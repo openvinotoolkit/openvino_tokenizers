@@ -36,12 +36,12 @@ from .tokenizer_pipeline import (
     BPETokenizationStep,
     ByteFallbackStep,
     BytesToCharsStep,
-    CaseFoldStep,
     CharsmapStep,
     CharsToBytesStep,
     CombineSegmentsStep,
     DecodingStep,
     FuseStep,
+    LowercaseStep,
     NormalizationStep,
     NormalizeUnicode,
     PaddingStep,
@@ -97,7 +97,7 @@ def parse_bert_normalizer(normalizer_dict: dict[str, Any]) -> list[Normalization
         steps.append(RegexNormalizationStep.strip_accents_regex())
 
     if normalizer_dict["lowercase"] is True:
-        steps.append(CaseFoldStep())
+        steps.append(LowercaseStep())
 
     return steps
 
@@ -210,7 +210,7 @@ class TransformersTokenizerPipelineParser:
         "NFD": lambda step_dict: NormalizeUnicode("NFD"),
         "NFKC": lambda step_dict: NormalizeUnicode("NFKC"),
         "NFKD": lambda step_dict: NormalizeUnicode("NFKD"),
-        "Lowercase": lambda step_dict: CaseFoldStep(),
+        "Lowercase": lambda step_dict: LowercaseStep(),
         "StripAccents": lambda step_dict: RegexNormalizationStep.strip_accents_regex(),
         "BertNormalizer": parse_bert_normalizer,
         "Replace": parse_replace_normalizer,

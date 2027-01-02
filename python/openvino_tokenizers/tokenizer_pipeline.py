@@ -221,6 +221,30 @@ class CaseFoldStep(NormalizationStep):
 
 
 @dataclass
+class LowercaseStep(NormalizationStep):
+    """
+    Lowercases each code point independently, as the HF tokenizers `Lowercase` and `BertNormalizer` do.
+    It differs from case folding (`CaseFoldStep`), which also maps e.g. "ς" to "σ" and "µ" to "μ".
+    It is deliberately not a `CharsmapStep`, so it is not merged with Unicode normalization and keeps
+    its place after accent stripping.
+    """
+
+    def get_ov_subgraph(self, input_nodes: list[Output]) -> list[Output]:
+        return (
+            _get_factory()
+            .create(
+                "CharsMapNormalization",
+                input_nodes,
+                {
+                    "normalization_form": "identity_lowercase",
+                    "remove_extra_whitespaces": False,
+                },
+            )
+            .outputs()
+        )
+
+
+@dataclass
 class RegexNormalizationStep(NormalizationStep):
     regex_search_pattern: str
     replace_term: str
@@ -1505,6 +1529,12 @@ class TokenizerPipeline:
 
     def merge_normalization_steps(self) -> None:
         self.steps = [self.replace_normalization_step(step) for step in self.steps]
+
+        # LowercaseStep is not merged with a model charsmap step, which must still keep whitespace next to it
+        if any(isinstance(step, LowercaseStep) for step in self.steps):
+            for step in self.steps:
+                if isinstance(step, CharsmapStep) and step.charsmap is not None:
+                    step.remove_extra_whitespaces = False
 
         charsmap_steps = [step for step in self.steps if isinstance(step, CharsmapStep)]
         if len(charsmap_steps) > 1:
