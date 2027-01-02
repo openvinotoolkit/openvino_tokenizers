@@ -33,10 +33,12 @@
 //   - SentencePiece with NFKC compile support (automatically enabled)
 //
 
+#include <cstdlib>
 #include <iostream>
 #include <fstream>
 #include <string>
 #include <iomanip>
+#include <unicode/ustring.h>
 #include "builder.h"  // from sentencepiece
 
 struct CharsmapConfig {
@@ -45,6 +47,40 @@ struct CharsmapConfig {
     std::string identifier;
 };
 
+// Per code point lowercase mapping, as done by the HF tokenizers Lowercase normalizer.
+// Each code point is converted on its own, so context rules such as Greek final sigma do not apply.
+// u_strToLower performs full case mapping: U+0130 becomes two code points.
+void build_lowercase_map(sentencepiece::normalizer::Builder::CharsMap& chars_map) {
+    for (UChar32 code_point = 0; code_point <= 0x10FFFF; ++code_point) {
+        if (U_IS_SURROGATE(code_point)) {
+            continue;
+        }
+
+        UChar source[U16_MAX_LENGTH];
+        int32_t source_length = 0;
+        U16_APPEND_UNSAFE(source, source_length, code_point);
+
+        UChar lower[8];
+        UErrorCode status = U_ZERO_ERROR;
+        const int32_t lower_length = u_strToLower(lower, 8, source, source_length, "", &status);
+        if (U_FAILURE(status)) {
+            std::cerr << "Failed to lowercase code point " << code_point << ": " << u_errorName(status) << std::endl;
+            std::exit(1);
+        }
+
+        sentencepiece::normalizer::Builder::Chars target;
+        for (int32_t i = 0; i < lower_length;) {
+            UChar32 lower_code_point = 0;
+            U16_NEXT(lower, i, lower_length, lower_code_point);
+            target.push_back(lower_code_point);
+        }
+
+        if (target.size() != 1 || target[0] != static_cast<char32_t>(code_point)) {
+            chars_map[{static_cast<char32_t>(code_point)}] = target;
+        }
+    }
+}
+
 void init_sentencepiece_normalizer_chars_map(
     const std::string& normalization_form,
     const bool case_fold,
@@ -52,6 +88,8 @@ void init_sentencepiece_normalizer_chars_map(
 ) {
     if (normalization_form == "identity") {
         // no need to modify chars_map
+    } else if (normalization_form == "identity_lowercase") {
+        build_lowercase_map(chars_map);
     } else if (normalization_form == "nfc") {
         sentencepiece::normalizer::Builder::BuildNFCMap(&chars_map);
     } else if (normalization_form == "nfd") {
@@ -100,6 +138,7 @@ int main(int argc, char* argv[]) {
     // Note: We only generate lowercase forms; lookup functions handle case-insensitivity
     CharsmapConfig configs[] = {
         {"identity", true, "casefold"},
+        {"identity_lowercase", false, "lowercase"},
         {"nfc", false, "nfc"},
         {"nfc", true, "nfc_casefold"},
         {"nfd", false, "nfd"},

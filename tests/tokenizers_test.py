@@ -32,7 +32,10 @@ from openvino_tokenizers._testing_data import (
 )
 from openvino_tokenizers.constants import ORIGINAL_TOKENIZER_CLASS_NAME, rt_info_to_hf_attribute_map
 from openvino_tokenizers.utils import TokenzierConversionParams, get_hf_tokenizer_attribute
-from transformers import AutoTokenizer
+from tokenizers import Tokenizer, normalizers
+from tokenizers.models import WordPiece
+from tokenizers.pre_tokenizers import BertPreTokenizer
+from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
 from tests.utils import AsyncTokenizerRunner, get_hf_tokenizer
 
@@ -1063,3 +1066,21 @@ def ov_hf_tokenizer_pair_with_trunc(request, use_left_padding, max_length):
 def test_pair_input(ov_hf_tokenizer_pair_with_trunc, test_string):
     result, diff = check_tokenizer_output(ov_hf_tokenizer_pair_with_trunc, test_string=test_string)
     assert result, diff
+
+
+@pytest.mark.parametrize(
+    "normalizer",
+    [normalizers.BertNormalizer(lowercase=True), normalizers.Lowercase()],
+    ids=["bert", "lowercase"],
+)
+def test_lowercase_is_not_case_folding(normalizer):
+    vocab = ["[UNK]", "α", "αι", "ς", "σ", "µ", "μ", "ſ", "s", "λογος", "λογοσ"]
+    tokenizer = Tokenizer(WordPiece({token: i for i, token in enumerate(vocab)}, unk_token="[UNK]"))
+    tokenizer.normalizer = normalizer
+    tokenizer.pre_tokenizer = BertPreTokenizer()
+    hf_tokenizer = PreTrainedTokenizerFast(tokenizer_object=tokenizer, unk_token="[UNK]")
+    ov_tokenizer = Core().compile_model(convert_tokenizer(hf_tokenizer), "CPU")
+
+    for test_string in ["ς µ ſ ᾳ", "λογος ΛΟΓΟΣ"]:
+        result, diff = check_tokenizer_output((hf_tokenizer, ov_tokenizer), test_string=test_string)
+        assert result, diff

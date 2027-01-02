@@ -16,6 +16,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     CaseFoldStep,
     CharsmapStep,
     DecodingStep,
+    LowercaseStep,
     NormalizationStep,
     NormalizeUnicode,
     PreTokenizatinStep,
@@ -28,7 +29,7 @@ from openvino_tokenizers.tokenizer_pipeline import (
     UTF8ValidateStep,
 )
 from openvino_tokenizers.utils import TokenzierConversionParams, create_string_constant_node
-from tokenizers import Tokenizer
+from tokenizers import Tokenizer, normalizers
 from tokenizers.models import Unigram
 from transformers import PreTrainedTokenizerFast
 
@@ -246,6 +247,22 @@ def test_casefold_normalization(test_string, expected, is_uft8):
     compiled_model = create_normalization_model(casefold)
     res_ov = compiled_model([test_string])[0]
     assert res_ov == expected
+
+
+@pytest.mark.parametrize(
+    "test_string",
+    [
+        "Hello World!",
+        "ΛΟΓΟΣ",  # no final sigma rule: every code point is lowercased on its own
+        "λόγος",
+        "µ ſ ϐ ᾼ",  # differ under case folding
+        "İstanbul",  # one code point becomes two
+    ],
+)
+def test_lowercase_normalization(test_string):
+    compiled_model = create_normalization_model(LowercaseStep())
+    res_ov = compiled_model([test_string])[0]
+    assert res_ov[0] == normalizers.Lowercase().normalize_str(test_string)
 
 
 @pytest.mark.parametrize(
